@@ -2,14 +2,12 @@ data:
   etf_ticker: "NIFTYBEES.NS"
   vix_ticker: "^INDIAVIX"
   global_ticker: "^GSPC"
-  nse_oi_base_url: "https://archives.nseindia.com/content/nsccl/fao_participant_oi_{ddmmyyyy}.csv"
-  nse_bhavcopy_url: "https://archives.nseindia.com/content/historical/EQUITIES/{year}/{month}/cm{ddmmmyyyy}bhav.csv.zip"
+  nse_bhavcopy_urls:
+    - "https://nsearchives.nseindia.com/content/historical/EQUITIES/{year}/{month}/cm{ddmmmyyyy}bhav.csv.zip"
+    - "https://archives.nseindia.com/content/historical/EQUITIES/{year}/{month}/cm{ddmmmyyyy}bhav.csv.zip"
   price_start_date: "2011-01-01"
-  oi_start_date: "2012-01-02"
   end_date: null
   cache_dir: "data"
-  raw_oi_dir: "data/raw_oi"
-  max_download_workers: 8
 
 periods:
   train_start: "2012-01-01"
@@ -28,10 +26,10 @@ factors:
   f3_vix_window: 252
   f4_zscore_window: 252
   f4_zscore_scale: 2.0
-  f5_change_window: 5
+  f5_tug_window: 10
   f5_zscore_window: 252
   f5_zscore_scale: 2.0
-  f5_mode: "participant_oi"
+  f5_mode: "tug_of_war"
 
 engine:
   entry_percentile: 70

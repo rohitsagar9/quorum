@@ -195,9 +195,11 @@ def render_performance_page() -> None:
         if "random_entry" in b:
             re = b["random_entry"]
             st.caption(
-                f"1,000 Random-Entry Runs: median CAGR {re['median_cagr']:.2%} "
-                f"(90% band {re['p05_cagr']:.2%} to {re['p95_cagr']:.2%}); "
-                f"System rank: {re['system_cagr_percentile']:.1f}%ile CAGR, {re['system_sharpe_percentile']:.1f}%ile Sharpe."
+                f"1,000 Full-Rule Random-Entry Runs (exp {re.get('mean_random_exposure', s['exposure']):.1%}): "
+                f"CAGR median {re['median_cagr']:.2%} [{re['p05_cagr']:.2%}, {re['p95_cagr']:.2%}] (sys {re['system_cagr_percentile']:.1f}%ile); "
+                f"Max DD median {re.get('median_max_drawdown', 0.0):.2%} [{re.get('p05_max_drawdown', 0.0):.2%}, {re.get('p95_max_drawdown', 0.0):.2%}] (sys {re.get('system_max_drawdown_percentile', 50.0):.1f}%ile); "
+                f"Sharpe(0%) median {re.get('median_sharpe_rf0', 0.0):.2f} [{re.get('p05_sharpe_rf0', 0.0):.2f}, {re.get('p95_sharpe_rf0', 0.0):.2f}] (sys {re.get('system_sharpe_rf0_percentile', 50.0):.1f}%ile); "
+                f"Sharpe(6%) median {re['median_sharpe']:.2f} [{re['p05_sharpe']:.2f}, {re['p95_sharpe']:.2f}] (sys {re['system_sharpe_percentile']:.1f}%ile)."
             )
         if boot:
             st.caption(
@@ -302,6 +304,10 @@ def render_factors_page() -> None:
         st.plotly_chart(fig_ab, width="stretch")
 
     st.subheader(f"Ablation Table ({ab_period.title()})")
+    st.caption(
+        "Thresholds are held fixed (not recalibrated) when dropping each factor. "
+        "ΔSharpe = Sharpe(without factor) - Sharpe(baseline): negative means removing the factor hurt (factor helped); positive means removing it improved Sharpe (factor hurt)."
+    )
     st.dataframe(ab_df, width="stretch", hide_index=True)
 
 

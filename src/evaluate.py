@@ -9,14 +9,19 @@ import pandas as pd
 from scipy.stats import spearmanr
 
 from src.backtest import BacktestResult, run_backtest
-from src.factors import FACTOR_COLUMNS
+from src.factors import FACTOR_COLUMNS, compute_atr
 from src.metrics import (
     compute_cagr,
     compute_max_drawdown,
     compute_sharpe,
     summarize_performance,
 )
-from src.risk import compute_buy_costs, compute_sell_costs
+from src.risk import (
+    RiskManager,
+    calculate_position_size,
+    compute_buy_costs,
+    compute_sell_costs,
+)
 
 
 def run_factor_tests(
@@ -250,115 +255,219 @@ def run_random_entry_benchmark(
     start_date: str,
     end_date: str | None = None,
 ) -> dict[str, Any]:
-    """1,000 random-entry runs matching system trade count and holding durations."""
+    """1,000 random-entry runs using identical costs, ATR stops, sizing, pauses, and exposure."""
+    atr_full = compute_atr(market_df, window=int(cfg["risk"]["atr_window"]))
     mdf = _slice_period(market_df, start_date, end_date)
+    atr_slice = _slice_period(atr_full.to_frame("atr14"), start_date, end_date)["atr14"]
+
     ecfg = cfg["evaluation"]
+    risk_cfg = cfg["risk"]
+    costs_cfg = cfg["costs"]
     n_runs = int(ecfg["random_benchmark_runs"])
     seed = int(ecfg["seed"])
     rf = float(ecfg["risk_free_rate"])
-    costs_cfg = cfg["costs"]
-    init_cap = float(cfg["risk"]["initial_capital"])
+    init_cap = float(risk_cfg["initial_capital"])
 
     trades = system_result.trades
     n_days = len(mdf)
     if trades.empty or n_days < 10:
         return {
             "n_runs": n_runs,
+            "target_exposure": 0.0,
+            "mean_random_exposure": 0.0,
+            "mean_random_hold_days": 0.0,
+            "mean_random_trades": 0.0,
             "mean_cagr": 0.0,
             "median_cagr": 0.0,
             "p05_cagr": 0.0,
             "p95_cagr": 0.0,
+            "p05_max_drawdown": 0.0,
+            "median_max_drawdown": 0.0,
+            "p95_max_drawdown": 0.0,
+            "mean_sharpe_rf0": 0.0,
+            "median_sharpe_rf0": 0.0,
+            "p05_sharpe_rf0": 0.0,
+            "p95_sharpe_rf0": 0.0,
             "mean_sharpe": 0.0,
             "median_sharpe": 0.0,
             "p05_sharpe": 0.0,
             "p95_sharpe": 0.0,
             "system_cagr_percentile": 50.0,
+            "system_max_drawdown_percentile": 50.0,
+            "system_sharpe_rf0_percentile": 50.0,
             "system_sharpe_percentile": 50.0,
         }
 
-    hold_lengths = trades["hold_days"].astype(int).tolist()
-    n_trades = len(hold_lengths)
     opens = mdf["open"].to_numpy(dtype=float)
+    lows = mdf["low"].to_numpy(dtype=float)
     closes = mdf["close"].to_numpy(dtype=float)
+    atrs = atr_slice.to_numpy(dtype=float)
+    dates_str = [d.strftime("%Y-%m-%d") for d in mdf.index]
 
-    # Approximate average position fraction of equity from system trades
     sys_summary = summarize_performance(
         system_result.equity_curve, trades, system_result.risk_summary, cfg
     )
-    avg_pos_frac = min(
-        1.0,
-        float((trades["shares"] * trades["entry_price"]).mean() / init_cap),
-    )
+    target_exp = float(sys_summary["exposure"])
+    sig_exits = trades[trades["exit_rule"].isin(["COMPOSITE_EXIT", "TIME_EXIT"])][
+        "hold_days"
+    ].to_numpy(dtype=int)
+    if len(sig_exits) == 0:
+        sig_exits = trades["hold_days"].to_numpy(dtype=int)
+    mean_hold = float(trades["hold_days"].mean())
+
+    def _simulate_once(
+        rng: np.random.Generator, p_enter: float
+    ) -> tuple[np.ndarray, float, int, float]:
+        cash = init_cap
+        shares = 0
+        stop_price = 0.0
+        hold_days = 0
+        target_hold = 1
+        pending: str | None = None
+        pending_atr = float("nan")
+        rm = RiskManager(risk_cfg)
+        prev_eq = init_cap
+        eq_arr = np.empty(n_days, dtype=float)
+        in_mkt = 0
+        n_tr = 0
+        holds: list[int] = []
+
+        for i in range(n_days):
+            op, lo, cl, atr = opens[i], lows[i], closes[i], atrs[i]
+            dstr = dates_str[i]
+            rm.start_of_day(dstr, prev_eq)
+
+            if pending == "SELL" and shares > 0:
+                sf, sc = compute_sell_costs(shares, op, costs_cfg)
+                cash += shares * sf - sc.explicit_fees
+                holds.append(hold_days)
+                n_tr += 1
+                shares = 0
+                hold_days = 0
+                stop_price = 0.0
+            elif pending == "BUY" and shares == 0:
+                bf_est, _ = compute_buy_costs(1, op, costs_cfg)
+                qty, init_stop = calculate_position_size(
+                    prev_eq,
+                    cash,
+                    bf_est,
+                    pending_atr,
+                    risk_cfg,
+                    costs_cfg,
+                    half_size=rm.half_size_mode,
+                )
+                if qty > 0:
+                    bf, bc = compute_buy_costs(qty, op, costs_cfg)
+                    outflow = qty * bf + bc.explicit_fees
+                    if outflow <= cash + 1e-6:
+                        cash -= outflow
+                        shares = qty
+                        stop_price = init_stop
+                        hold_days = 0
+                        target_hold = int(rng.choice(sig_exits))
+            pending = None
+
+            if shares > 0:
+                hold_days += 1
+                stop_raw = None
+                if op <= stop_price:
+                    stop_raw = op
+                elif lo <= stop_price:
+                    stop_raw = stop_price
+                if stop_raw is not None:
+                    sf, sc = compute_sell_costs(shares, stop_raw, costs_cfg)
+                    cash += shares * sf - sc.explicit_fees
+                    holds.append(hold_days)
+                    n_tr += 1
+                    shares = 0
+                    hold_days = 0
+                    stop_price = 0.0
+
+            eq = cash + shares * cl
+            forced = rm.update_end_of_day(dstr, eq, has_position=(shares > 0))
+
+            if i + 1 < n_days:
+                if forced is not None and shares > 0:
+                    pending = "SELL"
+                elif shares > 0 and (hold_days >= rm.max_hold_days or hold_days >= target_hold):
+                    pending = "SELL"
+                elif shares == 0 and np.isfinite(atr) and atr > 0:
+                    if rm.entry_block_reason() is None and rng.random() < p_enter:
+                        pending = "BUY"
+                        pending_atr = atr
+
+            if shares > 0:
+                in_mkt += 1
+            eq_arr[i] = eq
+            prev_eq = eq
+
+        return eq_arr, in_mkt / float(n_days), n_tr, (float(np.mean(holds)) if holds else 0.0)
+
+    # Calibrate entry probability via 80 pilot runs so random exposure matches system exposure
+    p_guess = min(0.5, max(0.01, target_exp / max(1e-6, (1.0 - target_exp) * mean_hold)))
+    pilot_rng = np.random.default_rng(seed + 999)
+    pilot_exps = [_simulate_once(pilot_rng, p_guess)[1] for _ in range(80)]
+    mean_pilot_exp = float(np.mean(pilot_exps))
+    if mean_pilot_exp > 1e-4:
+        cur_odds = mean_pilot_exp / max(1e-6, 1.0 - mean_pilot_exp)
+        tgt_odds = target_exp / max(1e-6, 1.0 - target_exp)
+        p_enter = min(0.8, max(0.005, p_guess * (tgt_odds / cur_odds)))
+    else:
+        p_enter = p_guess
 
     rng = np.random.default_rng(seed)
     cagrs = np.empty(n_runs, dtype=float)
-    sharpes = np.empty(n_runs, dtype=float)
-
-    avg_hold = max(1, int(round(np.mean(hold_lengths))))
-    # Precompute cost multipliers
-    buy_fee_rate = compute_buy_costs(1, 100.0, costs_cfg)[1].explicit_fees / (
-        100.0 * (1.0 + float(costs_cfg["slippage_pct"]))
-    )
-    slip = float(costs_cfg["slippage_pct"])
-    sell_fee_rate = (
-        float(costs_cfg["stt_sell_pct"])
-        + float(costs_cfg["exchange_charge_pct"])
-        + float(costs_cfg["sebi_fee_pct"])
-    )
-    sell_fee_rate += (
-        float(costs_cfg["exchange_charge_pct"]) + float(costs_cfg["sebi_fee_pct"])
-    ) * float(costs_cfg["gst_pct"])
+    maxdds = np.empty(n_runs, dtype=float)
+    sharpes_rf0 = np.empty(n_runs, dtype=float)
+    sharpes_rf6 = np.empty(n_runs, dtype=float)
+    exps = np.empty(n_runs, dtype=float)
+    tr_cnts = np.empty(n_runs, dtype=float)
+    h_means: list[float] = []
 
     for r in range(n_runs):
-        # Sample non-overlapping random entry indices matching trade count & hold length
-        eq_arr = np.full(n_days, init_cap, dtype=float)
-        cur_eq = init_cap
-        # Place trades sequentially with random gaps
-        max_start = max(1, n_days - avg_hold - 1)
-        starts = np.sort(rng.integers(1, max_start + 1, size=n_trades))
-        cursor = 1
-        in_trade_mask = np.zeros(n_days, dtype=bool)
-        for idx_t, st in enumerate(starts):
-            s_idx = max(int(st), cursor)
-            dur = hold_lengths[idx_t]
-            e_idx = min(s_idx + dur, n_days - 1)
-            if s_idx >= n_days - 1:
-                break
-            entry_p = opens[s_idx] * (1.0 + slip)
-            alloc = cur_eq * avg_pos_frac
-            shares = int(np.floor(alloc / (entry_p * (1.0 + buy_fee_rate))))
-            if shares <= 0:
-                cursor = e_idx + 1
-                continue
-            cost_in = shares * entry_p * (1.0 + buy_fee_rate)
-            cash = cur_eq - cost_in
-            for d in range(s_idx, e_idx):
-                eq_arr[d] = cash + shares * closes[d]
-                in_trade_mask[d] = True
-            exit_p = opens[e_idx] * (1.0 - slip)
-            proceeds = shares * exit_p * (1.0 - sell_fee_rate) - float(
-                costs_cfg["dp_charge_sell_inr"]
-            )
-            cur_eq = cash + proceeds
-            eq_arr[e_idx:] = cur_eq
-            cursor = e_idx + 1
-
+        eq_arr, exp, n_tr, hm = _simulate_once(rng, p_enter)
         eq_ser = pd.Series(eq_arr, index=mdf.index)
+        rets = eq_ser.pct_change().iloc[1:]
         cagrs[r] = compute_cagr(eq_ser)
-        sharpes[r] = compute_sharpe(eq_ser.pct_change().dropna(), risk_free_rate=rf)
+        maxdds[r] = compute_max_drawdown(eq_ser)
+        sharpes_rf0[r] = compute_sharpe(rets, risk_free_rate=0.0)
+        sharpes_rf6[r] = compute_sharpe(rets, risk_free_rate=rf)
+        exps[r] = exp
+        tr_cnts[r] = n_tr
+        if hm > 0:
+            h_means.append(hm)
 
     return {
         "n_runs": n_runs,
+        "target_exposure": target_exp,
+        "mean_random_exposure": float(np.mean(exps)),
+        "mean_random_hold_days": float(np.mean(h_means)) if h_means else 0.0,
+        "mean_random_trades": float(np.mean(tr_cnts)),
         "mean_cagr": float(np.mean(cagrs)),
         "median_cagr": float(np.median(cagrs)),
         "p05_cagr": float(np.percentile(cagrs, 5)),
         "p95_cagr": float(np.percentile(cagrs, 95)),
-        "mean_sharpe": float(np.mean(sharpes)),
-        "median_sharpe": float(np.median(sharpes)),
-        "p05_sharpe": float(np.percentile(sharpes, 5)),
-        "p95_sharpe": float(np.percentile(sharpes, 95)),
+        "p05_max_drawdown": float(np.percentile(maxdds, 5)),
+        "median_max_drawdown": float(np.percentile(maxdds, 50)),
+        "p95_max_drawdown": float(np.percentile(maxdds, 95)),
+        "mean_sharpe_rf0": float(np.mean(sharpes_rf0)),
+        "median_sharpe_rf0": float(np.median(sharpes_rf0)),
+        "p05_sharpe_rf0": float(np.percentile(sharpes_rf0, 5)),
+        "p95_sharpe_rf0": float(np.percentile(sharpes_rf0, 95)),
+        "mean_sharpe": float(np.mean(sharpes_rf6)),
+        "median_sharpe": float(np.median(sharpes_rf6)),
+        "p05_sharpe": float(np.percentile(sharpes_rf6, 5)),
+        "p95_sharpe": float(np.percentile(sharpes_rf6, 95)),
         "system_cagr_percentile": float(np.mean(cagrs <= sys_summary["cagr"]) * 100.0),
-        "system_sharpe_percentile": float(np.mean(sharpes <= sys_summary["sharpe"]) * 100.0),
+        "system_max_drawdown_percentile": float(
+            np.mean(maxdds <= sys_summary["max_drawdown"]) * 100.0
+        ),
+        "system_sharpe_rf0_percentile": float(
+            np.mean(sharpes_rf0 <= sys_summary["sharpe_rf0"]) * 100.0
+        ),
+        "system_sharpe_percentile": float(
+            np.mean(sharpes_rf6 <= sys_summary["sharpe"]) * 100.0
+        ),
     }
 
 

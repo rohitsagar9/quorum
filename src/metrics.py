@@ -79,6 +79,7 @@ def summarize_performance(
     total_ret = float(eq.iloc[-1] / eq.iloc[0] - 1.0) if len(eq) > 0 else 0.0
     max_dd = compute_max_drawdown(eq)
     sharpe = compute_sharpe(rets, risk_free_rate=rf)
+    sharpe_rf0 = compute_sharpe(rets, risk_free_rate=0.0)
 
     # Cash-yield adjusted second line
     eq_cash = compute_equity_with_cash_yield(equity_curve, cash_return_rate=cash_rate)
@@ -99,11 +100,18 @@ def summarize_performance(
         avg_loss_pct = float(losses["return_pct"].mean()) if not losses.empty else 0.0
         avg_hold_days = float(trades["hold_days"].mean())
         total_costs_inr = float(trades["total_costs"].sum())
+        explicit_costs_inr = float(trades["explicit_costs"].sum())
+        slippage_costs_inr = float(trades["slippage_costs"].sum())
+        raw_gross_pnl_inr = float(
+            ((trades["exit_raw_price"] - trades["entry_raw_price"]) * trades["shares"]).sum()
+        )
+        realized_net_pnl_inr = float(trades["net_pnl"].sum())
     else:
         win_rate = 0.0
         avg_win_inr = avg_loss_inr = avg_win_pct = avg_loss_pct = 0.0
         avg_hold_days = 0.0
-        total_costs_inr = 0.0
+        total_costs_inr = explicit_costs_inr = slippage_costs_inr = 0.0
+        raw_gross_pnl_inr = realized_net_pnl_inr = 0.0
 
     return {
         "start_date": equity_curve.index.min().strftime("%Y-%m-%d") if not equity_curve.empty else "",
@@ -115,6 +123,7 @@ def summarize_performance(
         "cagr": cagr,
         "max_drawdown": max_dd,
         "sharpe": sharpe,
+        "sharpe_rf0": sharpe_rf0,
         "risk_free_rate": rf,
         "exposure": exposure,
         "cagr_per_exposure": float(cagr / exposure) if exposure > 1e-6 else 0.0,
@@ -130,7 +139,11 @@ def summarize_performance(
         "avg_win_pct": avg_win_pct,
         "avg_loss_pct": avg_loss_pct,
         "avg_hold_days": avg_hold_days,
+        "raw_gross_pnl_inr": raw_gross_pnl_inr,
+        "explicit_costs_inr": explicit_costs_inr,
+        "slippage_costs_inr": slippage_costs_inr,
         "total_costs_inr": total_costs_inr,
+        "realized_net_pnl_inr": realized_net_pnl_inr,
         "months_hitting_target_count": int(risk_summary.get("months_hitting_target_count", 0)),
         "pause_count": int(risk_summary.get("pause_count", 0)),
         "permanent_stop_triggered": bool(risk_summary.get("permanent_stop_triggered", False)),

@@ -1,4 +1,4 @@
-"""Main pipeline runner for 5-Factor Trading Decision System (v1 frozen & v2)."""
+"""Main pipeline runner reproducing original v1/v2 and post-hoc data-corrected v1/v2."""
 
 from __future__ import annotations
 
@@ -132,6 +132,120 @@ def _save_period_outputs(
     return payload
 
 
+def _prepare_inputs_and_diagnostics(
+    config_path: str | Path,
+    cfg: dict[str, Any],
+    out_dir: Path,
+    refresh_data: bool,
+    etf_ticker: str | None,
+    cache_prefix: str | None,
+    patch_flat_zero_vol: bool,
+    validate_flat_zero_vol: bool,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series]:
+    """Load/build dataset, compute factors + composite, and save training factor diagnostics."""
+    pcfg = cfg["periods"]
+    market_df = build_dataset(
+        config_path,
+        force_refresh=refresh_data,
+        etf_ticker=etf_ticker,
+        cache_prefix=cache_prefix,
+        patch_flat_zero_vol=patch_flat_zero_vol,
+        validate_flat_zero_vol=validate_flat_zero_vol,
+    )
+    factors_df = compute_all_factors(market_df, cfg)
+    composite_all = compute_composite(factors_df, active_cols=get_active_factor_columns(cfg))
+
+    ftests = run_factor_tests(
+        market_df, factors_df, start_date=pcfg["train_start"], end_date=pcfg["train_end"]
+    )
+    ft_dir = out_dir / "factor_tests"
+    ft_dir.mkdir(parents=True, exist_ok=True)
+    ftests["summary"].to_csv(ft_dir / "summary.csv", index=False)
+    ftests["yearly"].to_csv(ft_dir / "yearly.csv", index=False)
+    ftests["buckets"].to_csv(ft_dir / "buckets.csv", index=False)
+    ftests["correlation"].to_csv(ft_dir / "correlation.csv")
+
+    if cfg.get("factors", {}).get("f3_mode", "v1") != "v1" and etf_ticker is None:
+        _, sel_df = select_fear_variant_on_train(
+            market_df, cfg, pcfg["train_start"], pcfg["train_end"]
+        )
+        sel_df.drop(columns=["yearly_rhos"]).to_csv(
+            ft_dir / "fear_variant_selection.csv", index=False
+        )
+    return market_df, factors_df, composite_all
+
+
+def _resolve_thresholds(
+    cfg: dict[str, Any],
+    composite_all: pd.Series,
+    phase: str,
+    recalibrate: bool,
+    label: str,
+) -> tuple[float, float]:
+    """Return frozen config thresholds or calibrate 70th/50th percentiles on 2012-2021."""
+    ecfg = cfg["engine"]
+    pcfg = cfg["periods"]
+    if not recalibrate and ecfg.get("entry_threshold") is not None and ecfg.get("exit_threshold") is not None:
+        return float(ecfg["entry_threshold"]), float(ecfg["exit_threshold"])
+    if phase == "full" and not recalibrate:
+        raise RuntimeError(
+            "Refusing to run 'full' before entry_threshold and exit_threshold are frozen."
+        )
+    train_mask = (composite_all.index >= pd.Timestamp(pcfg["train_start"])) & (
+        composite_all.index <= pd.Timestamp(pcfg["train_end"])
+    )
+    entry_thr, exit_thr = calibrate_thresholds(
+        composite_all.loc[train_mask],
+        float(ecfg["entry_percentile"]),
+        float(ecfg["exit_percentile"]),
+    )
+    print(f"[{label}] Recomputed 2012-2021 thresholds: entry={entry_thr:.6f}, exit={exit_thr:.6f}")
+    return entry_thr, exit_thr
+
+
+def _run_and_save_period(
+    name: str,
+    title: str,
+    market_df: pd.DataFrame,
+    factors_df: pd.DataFrame,
+    cfg: dict[str, Any],
+    entry_thr: float,
+    exit_thr: float,
+    start_date: str,
+    end_date: str | None,
+    out_dir: Path,
+    run_bootstrap: bool,
+    run_random: bool,
+    print_summary: bool = True,
+) -> BacktestResult:
+    """Run one period backtest, write outputs, and optionally print summary JSON."""
+    res = run_backtest(
+        market_df,
+        factors_df,
+        cfg,
+        entry_threshold=entry_thr,
+        exit_threshold=exit_thr,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    payload = _save_period_outputs(
+        name,
+        res,
+        market_df,
+        factors_df,
+        cfg,
+        start_date,
+        end_date,
+        out_dir,
+        run_bootstrap=run_bootstrap,
+        run_random=run_random,
+    )
+    if print_summary:
+        print(f"\n=== {title} ===")
+        print(json.dumps(payload["summary"], indent=2))
+    return res
+
+
 def run_pipeline(
     config_path: str | Path = "config.yaml",
     phase: str = "full",
@@ -141,163 +255,49 @@ def run_pipeline(
     cache_prefix: str | None = None,
     label: str = "SYSTEM",
     recalibrate: bool = False,
+    patch_flat_zero_vol: bool = True,
+    validate_flat_zero_vol: bool = True,
 ) -> None:
     cfg = load_config(config_path)
     pcfg = cfg["periods"]
-    ecfg = cfg["engine"]
     out_dir = Path(out_dir_override or cfg["evaluation"]["outputs_dir"])
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    market_df = build_dataset(
+    market_df, factors_df, composite_all = _prepare_inputs_and_diagnostics(
         config_path,
-        force_refresh=refresh_data,
-        etf_ticker=etf_ticker,
-        cache_prefix=cache_prefix,
-    )
-    factors_df = compute_all_factors(market_df, cfg)
-    active_cols = get_active_factor_columns(cfg)
-    composite_all = compute_composite(factors_df, active_cols=active_cols)
-
-    # Save training-only factor diagnostics
-    ftests = run_factor_tests(
-        market_df,
-        factors_df,
-        start_date=pcfg["train_start"],
-        end_date=pcfg["train_end"],
-    )
-    ft_dir = out_dir / "factor_tests"
-    ft_dir.mkdir(parents=True, exist_ok=True)
-    ftests["summary"].to_csv(ft_dir / "summary.csv", index=False)
-    ftests["yearly"].to_csv(ft_dir / "yearly.csv", index=False)
-    ftests["buckets"].to_csv(ft_dir / "buckets.csv", index=False)
-    ftests["correlation"].to_csv(ft_dir / "correlation.csv")
-
-    if cfg.get("factors", {}).get("f3_mode", "v1") != "v1" and cache_prefix is None:
-        _, sel_df = select_fear_variant_on_train(
-            market_df, cfg, pcfg["train_start"], pcfg["train_end"]
-        )
-        sel_df.drop(columns=["yearly_rhos"]).to_csv(
-            ft_dir / "fear_variant_selection.csv", index=False
-        )
-
-    train_mask = (composite_all.index >= pd.Timestamp(pcfg["train_start"])) & (
-        composite_all.index <= pd.Timestamp(pcfg["train_end"])
-    )
-    train_comp = composite_all.loc[train_mask]
-
-    if (
-        not recalibrate
-        and ecfg.get("entry_threshold") is not None
-        and ecfg.get("exit_threshold") is not None
-    ):
-        entry_thr = float(ecfg["entry_threshold"])
-        exit_thr = float(ecfg["exit_threshold"])
-    else:
-        if phase == "full" and not recalibrate:
-            raise RuntimeError(
-                "Refusing to run 'full' before entry_threshold and exit_threshold are frozen."
-            )
-        entry_thr, exit_thr = calibrate_thresholds(
-            train_comp, float(ecfg["entry_percentile"]), float(ecfg["exit_percentile"])
-        )
-        print(f"[{label}] Recomputed 2012-2021 thresholds: entry={entry_thr:.6f}, exit={exit_thr:.6f}")
-
-    train_res = run_backtest(
-        market_df,
-        factors_df,
         cfg,
-        entry_threshold=entry_thr,
-        exit_threshold=exit_thr,
-        start_date=pcfg["train_start"],
-        end_date=pcfg["train_end"],
-    )
-    train_payload = _save_period_outputs(
-        "train",
-        train_res,
-        market_df,
-        factors_df,
-        cfg,
-        pcfg["train_start"],
-        pcfg["train_end"],
         out_dir,
-        run_bootstrap=False,
-        run_random=True,
+        refresh_data,
+        etf_ticker,
+        cache_prefix,
+        patch_flat_zero_vol,
+        validate_flat_zero_vol,
     )
-    print(f"\n=== [{label}] TRAIN SUMMARY ===")
-    print(json.dumps(train_payload["summary"], indent=2))
+    entry_thr, exit_thr = _resolve_thresholds(cfg, composite_all, phase, recalibrate, label)
 
-    val_res = run_backtest(
-        market_df,
-        factors_df,
-        cfg,
-        entry_threshold=entry_thr,
-        exit_threshold=exit_thr,
-        start_date=pcfg["val_start"],
-        end_date=pcfg["val_end"],
+    _run_and_save_period(
+        "train", f"[{label}] TRAIN SUMMARY", market_df, factors_df, cfg,
+        entry_thr, exit_thr, pcfg["train_start"], pcfg["train_end"], out_dir,
+        run_bootstrap=False, run_random=True,
     )
-    val_payload = _save_period_outputs(
-        "validation",
-        val_res,
-        market_df,
-        factors_df,
-        cfg,
-        pcfg["val_start"],
-        pcfg["val_end"],
-        out_dir,
-        run_bootstrap=True,
-        run_random=True,
+    _run_and_save_period(
+        "validation", f"[{label}] VALIDATION SUMMARY", market_df, factors_df, cfg,
+        entry_thr, exit_thr, pcfg["val_start"], pcfg["val_end"], out_dir,
+        run_bootstrap=True, run_random=True,
     )
-    print(f"\n=== [{label}] VALIDATION SUMMARY ===")
-    print(json.dumps(val_payload["summary"], indent=2))
-
     if phase == "train_val":
         print(f"\n[{label} --phase train_val] 2024-2026 NOT executed.")
         return
 
-    holdout_res = run_backtest(
-        market_df,
-        factors_df,
-        cfg,
-        entry_threshold=entry_thr,
-        exit_threshold=exit_thr,
-        start_date=pcfg["holdout_start"],
-        end_date=None,
+    _run_and_save_period(
+        "holdout", f"[{label}] 2024-2026 SUMMARY", market_df, factors_df, cfg,
+        entry_thr, exit_thr, pcfg["holdout_start"], None, out_dir,
+        run_bootstrap=True, run_random=True,
     )
-    holdout_payload = _save_period_outputs(
-        "holdout",
-        holdout_res,
-        market_df,
-        factors_df,
-        cfg,
-        pcfg["holdout_start"],
-        None,
-        out_dir,
-        run_bootstrap=True,
-        run_random=True,
-    )
-    print(f"\n=== [{label}] 2024-2026 SUMMARY ===")
-    print(json.dumps(holdout_payload["summary"], indent=2))
-
-    full_res = run_backtest(
-        market_df,
-        factors_df,
-        cfg,
-        entry_threshold=entry_thr,
-        exit_threshold=exit_thr,
-        start_date=pcfg["train_start"],
-        end_date=None,
-    )
-    _save_period_outputs(
-        "full",
-        full_res,
-        market_df,
-        factors_df,
-        cfg,
-        pcfg["train_start"],
-        None,
-        out_dir,
-        run_bootstrap=False,
-        run_random=False,
+    full_res = _run_and_save_period(
+        "full", f"[{label}] FULL SUMMARY", market_df, factors_df, cfg,
+        entry_thr, exit_thr, pcfg["train_start"], None, out_dir,
+        run_bootstrap=False, run_random=False, print_summary=False,
     )
 
     latest_dec = full_res.decisions.iloc[-1].to_dict()
@@ -314,51 +314,62 @@ def main() -> None:
     parser.add_argument("--out-dir", default=None, help="Override outputs directory.")
     parser.add_argument(
         "--phase",
-        choices=["train_val", "full", "all", "posthoc"],
-        default="posthoc",
-        help="'posthoc' runs v1 & v2 on corrected data without overwriting original v1/v2 outputs.",
+        choices=["train_val", "full", "posthoc", "all"],
+        default="all",
+        help="'all' reproduces original v1, original v2, post-hoc corrected v1/v2, and JUNIORBEES appendix.",
     )
     parser.add_argument("--refresh-data", action="store_true", help="Force re-download.")
     args = parser.parse_args()
 
-    if args.phase == "posthoc":
+    if args.phase == "all":
         run_pipeline(
-            "config.yaml",
-            phase="full",
-            refresh_data=args.refresh_data,
-            out_dir_override="outputs/posthoc_v1",
-            label="v1 (Post-Hoc Data Correction)",
-            recalibrate=True,
+            "config.yaml", phase="full", refresh_data=args.refresh_data,
+            out_dir_override="outputs", cache_prefix="orig_v1",
+            label="v1 (Frozen Headline)", patch_flat_zero_vol=False, validate_flat_zero_vol=False,
         )
         if Path("config_v2.yaml").exists():
             run_pipeline(
-                "config_v2.yaml",
-                phase="full",
-                refresh_data=False,
-                out_dir_override="outputs/posthoc_v2",
-                label="v2 (Post-Hoc Data Correction)",
-                recalibrate=True,
+                "config_v2.yaml", phase="full", refresh_data=False,
+                out_dir_override="outputs/v2", cache_prefix="orig_v1",
+                label="v2 (2024-2026 SEEN DATA)", patch_flat_zero_vol=False, validate_flat_zero_vol=False,
             )
-    elif args.phase == "all":
-        run_pipeline("config.yaml", phase="full", refresh_data=args.refresh_data, out_dir_override="outputs", label="v1 (Frozen Headline)")
-        if Path("config_v2.yaml").exists():
-            run_pipeline("config_v2.yaml", phase="full", refresh_data=False, out_dir_override="outputs/v2", label="v2 (2024-2026 SEEN DATA)")
             run_pipeline(
-                "config_v2.yaml",
-                phase="full",
-                refresh_data=False,
+                "config.yaml", phase="full", refresh_data=args.refresh_data,
+                out_dir_override="outputs/posthoc_v1",
+                label="v1 (Post-Hoc Data Correction)", recalibrate=True,
+                patch_flat_zero_vol=True, validate_flat_zero_vol=True,
+            )
+            run_pipeline(
+                "config_v2.yaml", phase="full", refresh_data=False,
+                out_dir_override="outputs/posthoc_v2",
+                label="v2 (Post-Hoc Data Correction)", recalibrate=True,
+                patch_flat_zero_vol=True, validate_flat_zero_vol=True,
+            )
+            run_pipeline(
+                "config_v2.yaml", phase="full", refresh_data=False,
                 out_dir_override="outputs/appendix_juniorbees",
-                etf_ticker="JUNIORBEES.NS",
-                cache_prefix="juniorbees",
+                etf_ticker="JUNIORBEES.NS", cache_prefix="juniorbees",
                 label="Appendix: JUNIORBEES.NS (Frozen v2, No Tuning)",
+                patch_flat_zero_vol=False, validate_flat_zero_vol=False,
+            )
+    elif args.phase == "posthoc":
+        run_pipeline(
+            "config.yaml", phase="full", refresh_data=args.refresh_data,
+            out_dir_override="outputs/posthoc_v1",
+            label="v1 (Post-Hoc Data Correction)", recalibrate=True,
+            patch_flat_zero_vol=True, validate_flat_zero_vol=True,
+        )
+        if Path("config_v2.yaml").exists():
+            run_pipeline(
+                "config_v2.yaml", phase="full", refresh_data=False,
+                out_dir_override="outputs/posthoc_v2",
+                label="v2 (Post-Hoc Data Correction)", recalibrate=True,
+                patch_flat_zero_vol=True, validate_flat_zero_vol=True,
             )
     else:
         run_pipeline(
-            args.config,
-            phase=args.phase,
-            refresh_data=args.refresh_data,
-            out_dir_override=args.out_dir,
-            label=Path(args.config).stem,
+            args.config, phase=args.phase, refresh_data=args.refresh_data,
+            out_dir_override=args.out_dir, label=Path(args.config).stem,
         )
 
 

@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr
 
-from src.backtest import BacktestResult, run_backtest
+from src.backtest import BacktestResult, PortfolioState, run_backtest, step_portfolio_day
 from src.engine import compute_composite
 from src.factors import FACTOR_COLUMNS, compute_all_factors, compute_atr, get_active_factor_columns
 from src.metrics import (
@@ -320,15 +320,11 @@ def run_random_entry_benchmark(
     def _simulate_once(
         rng: np.random.Generator, p_enter: float
     ) -> tuple[np.ndarray, float, int, float, bool]:
-        cash = init_cap
-        shares = 0
-        stop_price = 0.0
-        hold_days = 0
+        state = PortfolioState(cash=init_cap, prev_close_equity=init_cap)
+        rm = RiskManager(risk_cfg)
         target_hold = 1
         pending: str | None = None
         pending_atr = float("nan")
-        rm = RiskManager(risk_cfg)
-        prev_eq = init_cap
         eq_arr = np.empty(n_days, dtype=float)
         in_mkt = 0
         n_tr = 0
@@ -337,71 +333,46 @@ def run_random_entry_benchmark(
         for i in range(n_days):
             op, lo, cl, atr = opens[i], lows[i], closes[i], atrs[i]
             dstr = dates_str[i]
-            rm.start_of_day(dstr, prev_eq)
-
-            if pending == "SELL" and shares > 0:
-                sf, sc = compute_sell_costs(shares, op, costs_cfg)
-                cash += shares * sf - sc.explicit_fees
-                holds.append(hold_days)
+            eq, forced, closed_trade, opened_today, _ = step_portfolio_day(
+                state=state,
+                date_str=dstr,
+                open_p=op,
+                low_p=lo,
+                close_p=cl,
+                pending_action=pending,
+                pending_atr=pending_atr,
+                pending_rule="RANDOM",
+                pending_reason="Random entry",
+                rm=rm,
+                risk_cfg=risk_cfg,
+                costs_cfg=costs_cfg,
+                slippage_mult=1.0,
+                use_risk_limits=True,
+                record_trade=True,
+            )
+            if opened_today:
+                target_hold = int(rng.choice(sig_exits))
+            if closed_trade is not None:
+                holds.append(int(closed_trade["hold_days"]))
                 n_tr += 1
-                shares = 0
-                hold_days = 0
-                stop_price = 0.0
-            elif pending == "BUY" and shares == 0:
-                bf_est, _ = compute_buy_costs(1, op, costs_cfg)
-                qty, init_stop = calculate_position_size(
-                    prev_eq,
-                    cash,
-                    bf_est,
-                    pending_atr,
-                    risk_cfg,
-                    costs_cfg,
-                    half_size=rm.half_size_mode,
-                )
-                if qty > 0:
-                    bf, bc = compute_buy_costs(qty, op, costs_cfg)
-                    outflow = qty * bf + bc.explicit_fees
-                    if outflow <= cash + 1e-6:
-                        cash -= outflow
-                        shares = qty
-                        stop_price = init_stop
-                        hold_days = 0
-                        target_hold = int(rng.choice(sig_exits))
             pending = None
 
-            if shares > 0:
-                hold_days += 1
-                stop_raw = None
-                if op <= stop_price:
-                    stop_raw = op
-                elif lo <= stop_price:
-                    stop_raw = stop_price
-                if stop_raw is not None:
-                    sf, sc = compute_sell_costs(shares, stop_raw, costs_cfg)
-                    cash += shares * sf - sc.explicit_fees
-                    holds.append(hold_days)
-                    n_tr += 1
-                    shares = 0
-                    hold_days = 0
-                    stop_price = 0.0
-
-            eq = cash + shares * cl
-            forced = rm.update_end_of_day(dstr, eq, has_position=(shares > 0))
-
             if i + 1 < n_days:
-                if forced is not None and shares > 0:
+                if forced is not None and state.shares > 0:
                     pending = "SELL"
-                elif shares > 0 and (hold_days >= rm.max_hold_days or hold_days >= target_hold):
+                elif state.shares > 0 and (
+                    state.hold_days >= rm.max_hold_days or state.hold_days >= target_hold
+                ):
                     pending = "SELL"
-                elif shares == 0 and np.isfinite(atr) and atr > 0:
+                elif state.shares == 0 and np.isfinite(atr) and atr > 0:
                     if rm.entry_block_reason() is None and rng.random() < p_enter:
                         pending = "BUY"
                         pending_atr = atr
 
-            if shares > 0:
+            if state.shares > 0:
                 in_mkt += 1
             eq_arr[i] = eq
-            prev_eq = eq
+            state.prev_close_equity = eq
 
         return (
             eq_arr,

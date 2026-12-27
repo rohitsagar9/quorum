@@ -225,7 +225,7 @@ def patch_niftybees_flat_and_zero_volume(
     return df, patched, unverified
 
 
-def validate_dataset(df: pd.DataFrame) -> None:
+def validate_dataset(df: pd.DataFrame, check_flat_zero_vol: bool = True) -> None:
     """Validate merged dataset integrity and causality invariants."""
     if df.index.has_duplicates:
         raise ValueError("Dataset contains duplicate dates.")
@@ -238,14 +238,15 @@ def validate_dataset(df: pd.DataFrame) -> None:
     if (df[["open", "high", "low", "close"]] <= 0).any().any():
         raise ValueError("OHLC prices must be strictly positive.")
 
-    if "volume" in df.columns and (df["volume"] <= 0).any():
-        bad = [d.strftime("%Y-%m-%d") for d in df.index[df["volume"] <= 0][:5]]
-        raise ValueError(f"Zero or negative volume bars found (sample: {bad})")
+    if check_flat_zero_vol:
+        if "volume" in df.columns and (df["volume"] <= 0).any():
+            bad = [d.strftime("%Y-%m-%d") for d in df.index[df["volume"] <= 0][:5]]
+            raise ValueError(f"Zero or negative volume bars found (sample: {bad})")
 
-    flat = (df["open"] == df["high"]) & (df["high"] == df["low"]) & (df["low"] == df["close"])
-    if flat.any():
-        bad = [d.strftime("%Y-%m-%d") for d in df.index[flat][:5]]
-        raise ValueError(f"Flat OHLC bars (open == high == low == close) found (sample: {bad})")
+        flat = (df["open"] == df["high"]) & (df["high"] == df["low"]) & (df["low"] == df["close"])
+        if flat.any():
+            bad = [d.strftime("%Y-%m-%d") for d in df.index[flat][:5]]
+            raise ValueError(f"Flat OHLC bars (open == high == low == close) found (sample: {bad})")
 
     daily_move = df["close"].pct_change().abs()
     extreme = df.index[daily_move > 0.15]
@@ -259,6 +260,8 @@ def build_dataset(
     force_refresh: bool = False,
     etf_ticker: str | None = None,
     cache_prefix: str | None = None,
+    patch_flat_zero_vol: bool = True,
+    validate_flat_zero_vol: bool = True,
 ) -> pd.DataFrame:
     """Download, cache, align, and validate the complete daily dataset."""
     cfg = load_config(config_path)
@@ -287,15 +290,16 @@ def build_dataset(
             )
             if patched:
                 print(f"Patched NIFTYBEES split anomaly dates from NSE Bhavcopy: {patched}")
-            nb_df, flat_patched, flat_unverified = patch_niftybees_flat_and_zero_volume(
-                nb_df, data_cfg["nse_bhavcopy_urls"]
-            )
-            if flat_patched:
-                print(f"Patched {len(flat_patched)} NIFTYBEES flat/zero-volume bars from NSE Bhavcopy.")
-            if flat_unverified:
-                raise RuntimeError(
-                    f"Could not verify {len(flat_unverified)} NIFTYBEES bars in NSE Bhavcopy: {flat_unverified[:10]}"
+            if patch_flat_zero_vol:
+                nb_df, flat_patched, flat_unverified = patch_niftybees_flat_and_zero_volume(
+                    nb_df, data_cfg["nse_bhavcopy_urls"]
                 )
+                if flat_patched:
+                    print(f"Patched {len(flat_patched)} NIFTYBEES flat/zero-volume bars from NSE Bhavcopy.")
+                if flat_unverified:
+                    raise RuntimeError(
+                        f"Could not verify {len(flat_unverified)} NIFTYBEES bars in NSE Bhavcopy: {flat_unverified[:10]}"
+                    )
         nb_df.to_csv(nb_path)
     else:
         nb_df = pd.read_csv(nb_path, parse_dates=["date"]).set_index("date")
@@ -323,7 +327,7 @@ def build_dataset(
     merged["sp500_close"] = sp_df["close"].reindex(merged.index).ffill()
     merged["sp500_ret"] = sp_ret.reindex(merged.index).fillna(0.0)
 
-    validate_dataset(merged)
+    validate_dataset(merged, check_flat_zero_vol=validate_flat_zero_vol)
     merged.to_csv(merged_path)
     return merged
 

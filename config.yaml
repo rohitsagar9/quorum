@@ -35,8 +35,8 @@ engine:
   entry_percentile: 70
   exit_percentile: 50
   min_train_trades: 60
-  entry_threshold: null
-  exit_threshold: null
+  entry_threshold: 0.16133842792999786
+  exit_threshold: 0.026487074110088216
 
 risk:
   initial_capital: 1000000.0

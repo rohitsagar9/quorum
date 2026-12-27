@@ -140,6 +140,7 @@ def run_pipeline(
     etf_ticker: str | None = None,
     cache_prefix: str | None = None,
     label: str = "SYSTEM",
+    recalibrate: bool = False,
 ) -> None:
     cfg = load_config(config_path)
     pcfg = cfg["periods"]
@@ -184,17 +185,22 @@ def run_pipeline(
     )
     train_comp = composite_all.loc[train_mask]
 
-    if ecfg.get("entry_threshold") is not None and ecfg.get("exit_threshold") is not None:
+    if (
+        not recalibrate
+        and ecfg.get("entry_threshold") is not None
+        and ecfg.get("exit_threshold") is not None
+    ):
         entry_thr = float(ecfg["entry_threshold"])
         exit_thr = float(ecfg["exit_threshold"])
     else:
-        if phase == "full":
+        if phase == "full" and not recalibrate:
             raise RuntimeError(
                 "Refusing to run 'full' before entry_threshold and exit_threshold are frozen."
             )
         entry_thr, exit_thr = calibrate_thresholds(
             train_comp, float(ecfg["entry_percentile"]), float(ecfg["exit_percentile"])
         )
+        print(f"[{label}] Recomputed 2012-2021 thresholds: entry={entry_thr:.6f}, exit={exit_thr:.6f}")
 
     train_res = run_backtest(
         market_df,
@@ -308,14 +314,32 @@ def main() -> None:
     parser.add_argument("--out-dir", default=None, help="Override outputs directory.")
     parser.add_argument(
         "--phase",
-        choices=["train_val", "full", "all"],
-        default="all",
-        help="'train_val' runs through 2023; 'full' runs one config through 2026; 'all' runs v1, v2, and JUNIORBEES appendix.",
+        choices=["train_val", "full", "all", "posthoc"],
+        default="posthoc",
+        help="'posthoc' runs v1 & v2 on corrected data without overwriting original v1/v2 outputs.",
     )
     parser.add_argument("--refresh-data", action="store_true", help="Force re-download.")
     args = parser.parse_args()
 
-    if args.phase == "all":
+    if args.phase == "posthoc":
+        run_pipeline(
+            "config.yaml",
+            phase="full",
+            refresh_data=args.refresh_data,
+            out_dir_override="outputs/posthoc_v1",
+            label="v1 (Post-Hoc Data Correction)",
+            recalibrate=True,
+        )
+        if Path("config_v2.yaml").exists():
+            run_pipeline(
+                "config_v2.yaml",
+                phase="full",
+                refresh_data=False,
+                out_dir_override="outputs/posthoc_v2",
+                label="v2 (Post-Hoc Data Correction)",
+                recalibrate=True,
+            )
+    elif args.phase == "all":
         run_pipeline("config.yaml", phase="full", refresh_data=args.refresh_data, out_dir_override="outputs", label="v1 (Frozen Headline)")
         if Path("config_v2.yaml").exists():
             run_pipeline("config_v2.yaml", phase="full", refresh_data=False, out_dir_override="outputs/v2", label="v2 (2024-2026 SEEN DATA)")

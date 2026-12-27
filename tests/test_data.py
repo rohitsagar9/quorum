@@ -53,3 +53,40 @@ def test_cached_dataset_integrity():
     # Verify no NaNs in core columns from 2012-01-02 onward
     sub = df.loc["2012-01-02":]
     assert not sub[["open", "high", "low", "close", "vix_close", "sp500_ret"]].isna().any().any()
+    assert (df["volume"] > 0).all()
+    assert not (
+        (df["open"] == df["high"]) & (df["high"] == df["low"]) & (df["low"] == df["close"])
+    ).any()
+
+
+def test_validate_dataset_rejects_flat_and_zero_volume_bars():
+    idx = pd.to_datetime(["2020-01-01", "2020-01-02"])
+    df_flat = pd.DataFrame(
+        {
+            "open": [100.0, 101.0],
+            "high": [102.0, 101.0],
+            "low": [99.0, 101.0],
+            "close": [101.0, 101.0],
+            "volume": [1000.0, 1000.0],
+            "vix_close": [12.0, 12.5],
+            "sp500_ret": [0.001, -0.002],
+        },
+        index=idx,
+    )
+    with pytest.raises(ValueError, match="Flat OHLC"):
+        validate_dataset(df_flat)
+
+    df_vol0 = pd.DataFrame(
+        {
+            "open": [100.0, 101.0],
+            "high": [102.0, 103.0],
+            "low": [99.0, 100.0],
+            "close": [101.0, 102.0],
+            "volume": [1000.0, 0.0],
+            "vix_close": [12.0, 12.5],
+            "sp500_ret": [0.001, -0.002],
+        },
+        index=idx,
+    )
+    with pytest.raises(ValueError, match="Zero or negative volume"):
+        validate_dataset(df_vol0)

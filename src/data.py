@@ -65,28 +65,75 @@ def _fetch_nse_bhavcopy_row(
     ddmmmyyyy = date.strftime("%d%b%Y").upper()
     year = date.strftime("%Y")
     month = date.strftime("%b").upper()
+    ddmmyyyy = date.strftime("%d%m%Y")
+    yyyymmdd = date.strftime("%Y%m%d")
+
+    candidates: list[tuple[str, str]] = []
     for tmpl in bhav_urls:
-        url = tmpl.format(year=year, month=month, ddmmmyyyy=ddmmmyyyy)
+        candidates.append(
+            ("legacy", tmpl.format(year=year, month=month, ddmmmyyyy=ddmmmyyyy))
+        )
+    candidates.extend(
+        [
+            ("udiff", f"https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{yyyymmdd}_F_0000.csv.zip"),
+            ("sec_full", f"https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{ddmmyyyy}.csv"),
+        ]
+    )
+
+    for kind, url in candidates:
         try:
             resp = session.get(url, timeout=15)
             if resp.status_code != 200:
                 continue
-            with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
-                csv_name = zf.namelist()[0]
-                bdf = pd.read_csv(zf.open(csv_name))
+            if url.endswith(".zip"):
+                with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+                    csv_name = zf.namelist()[0]
+                    bdf = pd.read_csv(zf.open(csv_name))
+            else:
+                bdf = pd.read_csv(io.StringIO(resp.text))
             bdf.columns = [str(c).strip() for c in bdf.columns]
-            row = bdf[bdf["SYMBOL"].astype(str).str.strip() == "NIFTYBEES"]
-            if row.empty:
-                return None
-            rec = row.iloc[0]
-            return {
-                "open": float(rec["OPEN"]),
-                "high": float(rec["HIGH"]),
-                "low": float(rec["LOW"]),
-                "close": float(rec["CLOSE"]),
-                "adj_close": float(rec["CLOSE"]),
-                "volume": float(rec["TOTTRDQTY"]),
-            }
+            if kind == "legacy":
+                row = bdf[bdf["SYMBOL"].astype(str).str.strip() == "NIFTYBEES"]
+                if row.empty:
+                    continue
+                rec = row.iloc[0]
+                return {
+                    "open": float(rec["OPEN"]),
+                    "high": float(rec["HIGH"]),
+                    "low": float(rec["LOW"]),
+                    "close": float(rec["CLOSE"]),
+                    "adj_close": float(rec["CLOSE"]),
+                    "volume": float(rec["TOTTRDQTY"]),
+                }
+            if kind == "udiff":
+                row = bdf[bdf["TckrSymb"].astype(str).str.strip() == "NIFTYBEES"]
+                if row.empty:
+                    continue
+                rec = row.iloc[0]
+                return {
+                    "open": float(rec["OpnPric"]),
+                    "high": float(rec["HghPric"]),
+                    "low": float(rec["LwPric"]),
+                    "close": float(rec["ClsPric"]),
+                    "adj_close": float(rec["ClsPric"]),
+                    "volume": float(rec["TtlTradgVol"]),
+                }
+            if kind == "sec_full":
+                row = bdf[
+                    (bdf["SYMBOL"].astype(str).str.strip() == "NIFTYBEES")
+                    & (bdf["SERIES"].astype(str).str.strip() == "EQ")
+                ]
+                if row.empty:
+                    continue
+                rec = row.iloc[0]
+                return {
+                    "open": float(rec["OPEN_PRICE"]),
+                    "high": float(rec["HIGH_PRICE"]),
+                    "low": float(rec["LOW_PRICE"]),
+                    "close": float(rec["CLOSE_PRICE"]),
+                    "adj_close": float(rec["CLOSE_PRICE"]),
+                    "volume": float(rec["TTL_TRD_QNTY"]),
+                }
         except Exception:
             continue
     return None
@@ -140,6 +187,44 @@ def patch_niftybees_split_anomalies(
     return df, patched_dates
 
 
+def patch_niftybees_flat_and_zero_volume(
+    df: pd.DataFrame, bhav_urls: list[str], split_date: str = "2019-12-19"
+) -> tuple[pd.DataFrame, list[str], list[str]]:
+    """Replace flat OHLC or zero-volume NIFTYBEES bars using official NSE Bhavcopy.
+
+    Pre-split bars (< 2019-12-19) are adjusted for the 10:1 split (prices / 10, volume * 10).
+    Bars that cannot be verified from NSE Bhavcopy are left unchanged and reported.
+    """
+    df = df.copy()
+    flat = (df["open"] == df["high"]) & (df["high"] == df["low"]) & (df["low"] == df["close"])
+    vol0 = df["volume"] <= 0
+    bad_dates = list(df.index[flat | vol0])
+    patched: list[str] = []
+    unverified: list[str] = []
+
+    if not bad_dates:
+        return df, patched, unverified
+
+    split_ts = pd.Timestamp(split_date)
+    with cf_requests.Session(impersonate="chrome") as session:
+        session.headers.update(NSE_HEADERS)
+        for dt in bad_dates:
+            nse_bar = _fetch_nse_bhavcopy_row(dt, bhav_urls, session)
+            if nse_bar is None:
+                unverified.append(dt.strftime("%Y-%m-%d"))
+                continue
+            price_scale = 0.1 if dt < split_ts else 1.0
+            vol_scale = 10.0 if dt < split_ts else 1.0
+            for col in ("open", "high", "low", "close", "adj_close"):
+                if col in df.columns and col in nse_bar:
+                    df.loc[dt, col] = nse_bar[col] * price_scale
+            if "volume" in df.columns:
+                df.loc[dt, "volume"] = nse_bar["volume"] * vol_scale
+            patched.append(dt.strftime("%Y-%m-%d"))
+
+    return df, patched, unverified
+
+
 def validate_dataset(df: pd.DataFrame) -> None:
     """Validate merged dataset integrity and causality invariants."""
     if df.index.has_duplicates:
@@ -152,6 +237,15 @@ def validate_dataset(df: pd.DataFrame) -> None:
             raise ValueError(f"Column {col} contains {n_na} NaN values.")
     if (df[["open", "high", "low", "close"]] <= 0).any().any():
         raise ValueError("OHLC prices must be strictly positive.")
+
+    if "volume" in df.columns and (df["volume"] <= 0).any():
+        bad = [d.strftime("%Y-%m-%d") for d in df.index[df["volume"] <= 0][:5]]
+        raise ValueError(f"Zero or negative volume bars found (sample: {bad})")
+
+    flat = (df["open"] == df["high"]) & (df["high"] == df["low"]) & (df["low"] == df["close"])
+    if flat.any():
+        bad = [d.strftime("%Y-%m-%d") for d in df.index[flat][:5]]
+        raise ValueError(f"Flat OHLC bars (open == high == low == close) found (sample: {bad})")
 
     daily_move = df["close"].pct_change().abs()
     extreme = df.index[daily_move > 0.15]
@@ -193,6 +287,15 @@ def build_dataset(
             )
             if patched:
                 print(f"Patched NIFTYBEES split anomaly dates from NSE Bhavcopy: {patched}")
+            nb_df, flat_patched, flat_unverified = patch_niftybees_flat_and_zero_volume(
+                nb_df, data_cfg["nse_bhavcopy_urls"]
+            )
+            if flat_patched:
+                print(f"Patched {len(flat_patched)} NIFTYBEES flat/zero-volume bars from NSE Bhavcopy.")
+            if flat_unverified:
+                raise RuntimeError(
+                    f"Could not verify {len(flat_unverified)} NIFTYBEES bars in NSE Bhavcopy: {flat_unverified[:10]}"
+                )
         nb_df.to_csv(nb_path)
     else:
         nb_df = pd.read_csv(nb_path, parse_dates=["date"]).set_index("date")

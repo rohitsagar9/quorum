@@ -66,3 +66,28 @@
 ## 4. Limits, Excluded Items & AI Log
 - **Primary Empirical Limit:** Filling market orders at `t+1 open` on NSE ETFs (`+0.50%` mean `open/close - 1` on `NIFTYBEES`, `+0.69%` on `JUNIORBEES`) creates severe adverse slippage and false `2×ATR14` gap stops—including for random entries (`-2.39%` median CAGR in Holdout).
 - **Excluded:** ARIMAX, ML factor weights, shorting/options/intraday data, news sentiment, and income tax. Full incident and fix log in [AI_LOG.md](AI_LOG.md).
+
+---
+
+## 5. Post-Hoc Data Correction (`data-fix` Branch — `v1` & `v2` Tags/Outputs Untouched)
+
+**Audit Findings Across All Sources:**
+- **`NIFTYBEES.NS` (`166` of `3,937` bars):** Yahoo Finance returned `volume = 0` and flat `open = high = low = close` on `2012-10-29..2013-06-21` (`161` bars: `42` in 2012, `119` in 2013), `2015-02-28`, `2024-11-01`, `2025-03-18`, `2025-12-19`, and `2026-01-15`. All **`166/166`** bars were verified and replaced from official NSE Equity Bhavcopy (`legacy`, `UDiFF`, `sec_full`), split-adjusted (`÷10` price, `×10` volume before `2019-12-19`).
+- **`^INDIAVIX` (`3,919` bars):** All `3,919` bars have `volume = 0` (expected for an index) and `0` flat OHLC bars. **`^GSPC` (`4,019` bars):** `1` bar (`2023-05-24`) has `volume = 0` and `0` flat OHLC bars. **`JUNIORBEES.NS` (`3,937` bars):** `334` bars (`2012-02-22..2013-06-21` plus the same 5 single dates) have `volume = 0` and flat OHLC.
+- **Large Opening Prints (`NIFTYBEES.NS`):** `120` bars (`2013-12-24` to `2022-12-08`; `2020: 39`, `2021: 57`, `2022: 13`, `2018: 5`, `2014/2017: 2` each, `2013/2016: 1` each) opened `>5%` away from **both** prior close and same-day close. All `120` are real NSE exchange prints and are kept intact.
+
+**Original vs. Post-Hoc Data Correction (Thresholds Recomputed by Same 70th/50th Percentile Rule on `2012–2021`):**
+
+| Model & Period | Original Final Equity (CAGR / Max DD) | Post-Hoc Data Correction Final Equity (CAGR / Max DD) | Sharpe (`rf=0%` / `rf=6%`) Orig → Corrected | Trades (Orig → Corrected) |
+|---|---:|---:|---:|---:|
+| **v1 Train (`2012–2021`)** | ₹11,65,181 (`+1.58%` / `-9.11%`) | ₹11,13,036 (`+1.10%` / `-8.34%`) | `+0.43/-1.11` → `+0.33/-1.32` | `133` → `134` |
+| **v1 Validation (`2022–2023`)** | ₹9,18,479 (`-4.26%` / `-10.55%`) | ₹9,18,479 (`-4.26%` / `-10.55%`) | `-0.96/-2.28` → `-0.96/-2.28` | `29` → `29` |
+| **v1 `2024–2026`** | ₹9,31,594 (`-2.41%` / `-10.03%`) | ₹9,31,135 (`-2.42%` / `-10.07%`) | `-0.78/-2.68` → `-0.78/-2.68` | `43` → `43` |
+| **v1 Continuous (`2012–2026`)** | ₹10,45,365 (`+0.30%` / `-18.25%`) | ₹9,98,308 (`-0.01%` / `-17.58%`) | `+0.11/-1.66` → `+0.01/-1.86` | `209` → `210` |
+| **v2 Train (`2012–2021`)** | ₹10,47,295 (`+0.47%` / `-7.83%`) | ₹9,58,835 (`-0.43%` / `-8.41%`) | `+0.17/-1.79` → `-0.22/-3.39` | `210` → `220` |
+| **v2 Validation (`2022–2023`)** | ₹9,89,300 (`-0.55%` / `-3.50%`) | ₹9,89,300 (`-0.55%` / `-3.50%`) | `-0.19/-2.36` → `-0.19/-2.36` | `35` → `35` |
+| **v2 `2024–2026` (Seen Data)** | ₹9,65,249 (`-1.21%` / `-6.48%`) | ₹9,64,764 (`-1.23%` / `-6.53%`) | `-0.47/-2.77` → `-0.47/-2.77` | `56` → `56` |
+| **v2 Continuous (`2012–2026`, Seen)** | ₹9,95,198 (`-0.03%` / `-8.73%`) | ₹9,35,021 (`-0.46%` / `-8.41%`) | `+0.00/-2.07` → `-0.27/-3.74` | `301` → `313` |
+
+*(Recomputed `2012–2021` thresholds: `v1` `+0.162006 / +0.026802` vs original `+0.161338 / +0.026487`; `v2` `+0.080218 / -0.021463` vs original `+0.082940 / -0.022297`.)*
+

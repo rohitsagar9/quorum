@@ -22,6 +22,8 @@ FACTOR_LABELS = {
 MODEL_ROOTS = {
     "v1 (Frozen Headline)": "",
     "v2 (2024-2026: Seen Data, Not OOS)": "v2",
+    "v1 (Post-Hoc Data Correction)": "posthoc_v1",
+    "v2 (Post-Hoc Data Correction)": "posthoc_v2",
     "Appendix: JUNIORBEES.NS (Frozen v2, Untuned)": "appendix_juniorbees",
 }
 

@@ -21,9 +21,11 @@ python -m pytest -v
 ## Project Layout
 
 ```text
-config.yaml          All model parameters, frozen thresholds, risk limits, and NSE cost rates
-run.py               End-to-end runner (--phase train_val or full frozen pipeline)
-app.py               Streamlit + Plotly dashboard (Today, Performance, Trades, Factors, Risk)
+config.yaml          Frozen v1 parameters, thresholds, risk limits, and NSE cost rates (untouched)
+config_v2.yaml       Frozen v2 parameters (flipped F3, 30% position cap, recomputed train thresholds)
+V2_PLAN.md           Pre-registered v2 design and evaluation rules
+run.py               End-to-end runner (runs v1 -> outputs/, v2 -> outputs/v2/, JUNIORBEES -> outputs/appendix_juniorbees/)
+app.py               Streamlit + Plotly dashboard showing v1 (headline) and v2 (seen data) side by side
 src/
   data.py            Downloads NIFTYBEES.NS, ^INDIAVIX, ^GSPC; patches Dec 2019 split glitch from NSE Bhavcopy
   factors.py         Pure causal functions for F1-F5 (each bounded in [-1, 1]) and ATR14

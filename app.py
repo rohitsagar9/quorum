@@ -1,4 +1,4 @@
-"""Streamlit + Plotly dashboard reading saved backtest outputs (no trading logic)."""
+"""Streamlit + Plotly dashboard showing v1 (headline) and v2 (2024-2026 seen data) side by side."""
 
 from __future__ import annotations
 
@@ -19,14 +19,23 @@ FACTOR_LABELS = {
     "f4_global": "F4: Global Cue",
     "f5_tug_of_war": "F5: Tug-of-War",
 }
+MODEL_ROOTS = {
+    "v1 (Frozen Headline)": "",
+    "v2 (2024-2026: Seen Data, Not OOS)": "v2",
+    "Appendix: JUNIORBEES.NS (Frozen v2, Untuned)": "appendix_juniorbees",
+}
 
 
 class MissingOutputsError(FileNotFoundError):
     """Raised when required backtest output files do not exist."""
 
 
-def load_json_output(rel_path: str) -> dict[str, Any]:
-    path = OUTPUTS_DIR / rel_path
+def _resolve_path(rel_path: str, model_sub: str = "") -> Path:
+    return (OUTPUTS_DIR / model_sub / rel_path) if model_sub else (OUTPUTS_DIR / rel_path)
+
+
+def load_json_output(rel_path: str, model_sub: str = "") -> dict[str, Any]:
+    path = _resolve_path(rel_path, model_sub)
     if not path.exists():
         raise MissingOutputsError(
             f"Missing output file '{path}'. Run `python run.py` first."
@@ -35,8 +44,10 @@ def load_json_output(rel_path: str) -> dict[str, Any]:
         return json.load(f)
 
 
-def load_csv_output(rel_path: str, parse_dates: list[str] | None = None) -> pd.DataFrame:
-    path = OUTPUTS_DIR / rel_path
+def load_csv_output(
+    rel_path: str, parse_dates: list[str] | None = None, model_sub: str = ""
+) -> pd.DataFrame:
+    path = _resolve_path(rel_path, model_sub)
     if not path.exists():
         raise MissingOutputsError(
             f"Missing output file '{path}'. Run `python run.py` first."
@@ -44,9 +55,22 @@ def load_csv_output(rel_path: str, parse_dates: list[str] | None = None) -> pd.D
     return pd.read_csv(path, parse_dates=parse_dates)
 
 
-def render_today_page() -> None:
-    st.header("Today's Decision")
-    latest = load_json_output("latest_decision.json")
+def _period_label(pkey: str, model_label: str) -> str:
+    if pkey == "holdout" and "v2" in model_label:
+        return "2024–2026 (SEEN DATA, NOT OUT-OF-SAMPLE)"
+    if pkey == "holdout" and "JUNIORBEES" in model_label:
+        return "2024–2026 (Appendix: JUNIORBEES.NS)"
+    return {
+        "holdout": "Holdout (2024–2026)",
+        "validation": "Validation (2022–2023)",
+        "train": "Training (2012–2021)",
+        "full": "Continuous (2012–2026)",
+    }[pkey]
+
+
+def render_today_page(model_label: str, model_sub: str) -> None:
+    st.header(f"Today's Decision — {model_label}")
+    latest = load_json_output("latest_decision.json", model_sub=model_sub)
 
     action = latest["action"]
     color_map = {
@@ -70,7 +94,6 @@ def render_today_page() -> None:
 
     st.info(f"**Rule:** `{latest['rule']}` — {latest['reason']}")
 
-    # Composite vs thresholds bar
     entry_thr = float(latest["entry_threshold"])
     exit_thr = float(latest["exit_threshold"])
     comp = float(latest["composite"])
@@ -101,7 +124,6 @@ def render_today_page() -> None:
     fig_gauge.update_layout(height=280, margin=dict(t=50, b=10, l=30, r=30))
     st.plotly_chart(fig_gauge, width="stretch")
 
-    # Five factor scores bar chart
     scores = [
         {"Factor": label, "Score": float(latest[col])}
         for col, label in FACTOR_LABELS.items()
@@ -123,56 +145,110 @@ def render_today_page() -> None:
     st.plotly_chart(fig_bars, width="stretch")
 
 
-def render_performance_page() -> None:
-    st.header("Backtest Performance")
+def render_comparison_block(pkey: str) -> None:
+    """Render side-by-side v1 (headline) vs v2 (seen data on 2024-2026) comparison."""
+    v1_exists = _resolve_path(f"{pkey}/summary.json", "").exists()
+    v2_exists = _resolve_path(f"{pkey}/summary.json", "v2").exists()
+    if not (v1_exists and v2_exists):
+        return
+
+    s1 = load_json_output(f"{pkey}/summary.json", "")["summary"]
+    s2 = load_json_output(f"{pkey}/summary.json", "v2")["summary"]
+    eq1 = load_csv_output(f"{pkey}/equity_curve.csv", parse_dates=["date"], model_sub="").set_index("date")
+    eq2 = load_csv_output(f"{pkey}/equity_curve.csv", parse_dates=["date"], model_sub="v2").set_index("date")
+
+    st.subheader("Side-by-Side Comparison: v1 (Headline) vs. v2")
+    if pkey == "holdout":
+        st.warning(
+            "**Important:** `v1` is the official unbiased holdout result (`2024–2026`). "
+            "`v2` on `2024–2026` is **seen data, not out-of-sample**, because `2024–2026` was observed before `v2` was proposed."
+        )
+
+    comp_rows = []
+    for name, s in [
+        ("v1 (Frozen Headline)", s1),
+        ("v2 (2024-2026: Seen Data, Not OOS)" if pkey == "holdout" else "v2 (Flipped F3 + 30% Cap)", s2),
+    ]:
+        comp_rows.append(
+            {
+                "Model": name,
+                "Final Equity (0% cash)": f"₹{s['final_equity']:,.0f}",
+                "CAGR (0% cash)": f"{s['cagr']:.2%}",
+                "CAGR (6% cash)": f"{s['cagr_with_cash']:.2%}",
+                "Sharpe (rf=0%)": f"{s.get('sharpe_rf0', 0.0):.2f}",
+                "Sharpe (rf=6%)": f"{s['sharpe']:.2f}",
+                "Max DD": f"{s['max_drawdown']:.2%}",
+                "Days in Market": f"{s['exposure']:.1%}",
+                "Avg Capital Invested": f"{s.get('avg_capital_invested_pct', 0.0):.1%}",
+                "Trades (Win%)": f"{s['trade_count']} ({s['win_rate']:.1%})",
+                "Pauses": s["pause_count"],
+            }
+        )
+    st.dataframe(pd.DataFrame(comp_rows), width="stretch", hide_index=True)
+
+    fig_cmp = go.Figure()
+    fig_cmp.add_trace(go.Scatter(x=eq1.index, y=eq1["equity"], name="v1 (Frozen Headline)", line=dict(width=2.4, color="#2563eb")))
+    fig_cmp.add_trace(go.Scatter(x=eq2.index, y=eq2["equity"], name="v2 (Seen Data on 2024-2026)" if pkey == "holdout" else "v2", line=dict(width=2.4, color="#16a34a")))
+    fig_cmp.add_trace(go.Scatter(x=eq1.index, y=eq1["bh_equity"], name="Buy & Hold (100%)", line=dict(width=1.5, dash="dot", color="#64748b")))
+    fig_cmp.update_layout(title="Equity Curve: v1 vs. v2 Side by Side", yaxis_title="Equity (₹)", height=360)
+    st.plotly_chart(fig_cmp, width="stretch")
+
+
+def render_performance_page(model_label: str, model_sub: str) -> None:
+    st.header(f"Backtest Performance — {model_label}")
     period_map = {
-        "Holdout (2024–2026)": "holdout",
-        "Validation (2022–2023)": "validation",
-        "Training (2012–2021)": "train",
-        "Full History (2012–2026)": "full",
+        "2024–2026 (Holdout for v1 / Seen Data for v2)": "holdout",
+        "2022–2023 (Validation)": "validation",
+        "2012–2021 (Training)": "train",
+        "2012–2026 (Continuous Full History)": "full",
     }
     label = st.selectbox("Select Period", list(period_map.keys()), index=0)
     pkey = period_map[label]
 
-    summary_payload = load_json_output(f"{pkey}/summary.json")
+    render_comparison_block(pkey)
+
+    if pkey == "holdout" and "v2" in model_label:
+        st.warning("Showing **v2** on `2024–2026`: **seen data, not out-of-sample**. `v1` stays the headline result.")
+    elif "JUNIORBEES" in model_label:
+        st.info("**Appendix Only:** Frozen `v2` rules applied to `JUNIORBEES.NS` with zero tuning.")
+
+    summary_payload = load_json_output(f"{pkey}/summary.json", model_sub=model_sub)
     s = summary_payload["summary"]
     b = summary_payload["benchmarks"]
     boot = summary_payload.get("bootstrap", {})
 
-    eq_df = load_csv_output(f"{pkey}/equity_curve.csv", parse_dates=["date"]).set_index("date")
-    annual_df = load_csv_output(f"{pkey}/annual_returns.csv")
-    monthly_df = load_csv_output(f"{pkey}/monthly_returns.csv")
+    eq_df = load_csv_output(f"{pkey}/equity_curve.csv", parse_dates=["date"], model_sub=model_sub).set_index("date")
+    annual_df = load_csv_output(f"{pkey}/annual_returns.csv", model_sub=model_sub)
+    monthly_df = load_csv_output(f"{pkey}/monthly_returns.csv", model_sub=model_sub)
 
     c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric("Final Equity (0% cash)", f"₹{s['final_equity']:,.0f}", f"{s['total_return']:.2%}")
-    c2.metric("CAGR (0% cash)", f"{s['cagr']:.2%}")
-    c3.metric("Sharpe (rf=6%)", f"{s['sharpe']:.2f}")
+    c2.metric("CAGR (0% / 6% cash)", f"{s['cagr']:.2%} / {s['cagr_with_cash']:.2%}")
+    c3.metric("Sharpe (rf=0% / 6%)", f"{s.get('sharpe_rf0', 0.0):.2f} / {s['sharpe']:.2f}")
     c4.metric("Max Drawdown", f"{s['max_drawdown']:.2%}")
-    c5.metric("Exposure", f"{s['exposure']:.1%}")
+    c5.metric("Days / Avg Capital", f"{s['exposure']:.1%} / {s.get('avg_capital_invested_pct', 0.0):.1%}")
 
     c6, c7, c8, c9, c10 = st.columns(5)
-    c6.metric("Final Equity (6% cash)", f"₹{s['final_equity_with_cash']:,.0f}", f"{s['cagr_with_cash']:.2%} CAGR")
-    c7.metric("Trades", f"{s['trade_count']}")
-    c8.metric("Win Rate", f"{s['win_rate']:.1%}")
-    c9.metric("Target Months (+1.5%)", f"{s['months_hitting_target_count']}")
-    c10.metric("Total Costs", f"₹{s['total_costs_inr']:,.0f}")
+    c6.metric("Final Equity (6% cash)", f"₹{s['final_equity_with_cash']:,.0f}")
+    c7.metric("Trades (Win%)", f"{s['trade_count']} ({s['win_rate']:.1%})")
+    c8.metric("Raw Gross PnL", f"₹{s.get('raw_gross_pnl_inr', 0.0):,.0f}")
+    c9.metric("Total Costs", f"₹{s['total_costs_inr']:,.0f}")
+    c10.metric("Target Months (+1.5%)", f"{s['months_hitting_target_count']}")
 
-    # Equity curve vs benchmarks
     fig_eq = go.Figure()
-    fig_eq.add_trace(go.Scatter(x=eq_df.index, y=eq_df["equity"], name="5-Factor System (0% idle cash)", line=dict(width=2.5, color="#2563eb")))
-    fig_eq.add_trace(go.Scatter(x=eq_df.index, y=eq_df["equity_with_cash"], name="5-Factor System (6% idle cash)", line=dict(width=2, dash="dot", color="#0ea5e9")))
-    fig_eq.add_trace(go.Scatter(x=eq_df.index, y=eq_df["bh_equity"], name="Buy & Hold (100% exposure)", line=dict(width=1.8, color="#64748b")))
-    fig_eq.add_trace(go.Scatter(x=eq_df.index, y=eq_df["bh_scaled_equity"], name=f"Buy & Hold ({s['exposure']:.1%} exposure)", line=dict(width=1.5, dash="dash", color="#94a3b8")))
+    fig_eq.add_trace(go.Scatter(x=eq_df.index, y=eq_df["equity"], name=f"{model_label} (0% idle cash)", line=dict(width=2.5, color="#2563eb")))
+    fig_eq.add_trace(go.Scatter(x=eq_df.index, y=eq_df["equity_with_cash"], name=f"{model_label} (6% idle cash)", line=dict(width=2, dash="dot", color="#0ea5e9")))
+    fig_eq.add_trace(go.Scatter(x=eq_df.index, y=eq_df["bh_equity"], name="Buy & Hold (100%)", line=dict(width=1.8, color="#64748b")))
+    fig_eq.add_trace(go.Scatter(x=eq_df.index, y=eq_df["bh_scaled_equity"], name=f"Buy & Hold ({s.get('avg_capital_invested_pct', 0.0):.1%} avg capital)", line=dict(width=1.5, dash="dash", color="#94a3b8")))
     fig_eq.add_trace(go.Scatter(x=eq_df.index, y=eq_df["sma200_equity"], name="200-Day SMA Rule", line=dict(width=1.5, color="#f59e0b")))
 
     if pkey == "full":
-        fig_eq.add_vrect(x0="2024-01-01", x1=eq_df.index.max().strftime("%Y-%m-%d"), fillcolor="rgba(37, 99, 235, 0.08)", layer="below", line_width=0, annotation_text="HOLDOUT (2024+)", annotation_position="top left")
+        fig_eq.add_vrect(x0="2024-01-01", x1=eq_df.index.max().strftime("%Y-%m-%d"), fillcolor="rgba(37, 99, 235, 0.08)", layer="below", line_width=0, annotation_text="2024+ (SEEN FOR V2)" if "v2" in model_label else "HOLDOUT (2024+)", annotation_position="top left")
         fig_eq.add_vrect(x0="2022-01-01", x1="2023-12-31", fillcolor="rgba(245, 158, 11, 0.07)", layer="below", line_width=0, annotation_text="VALIDATION", annotation_position="top left")
 
-    fig_eq.update_layout(title=f"Equity Curve — {label}", yaxis_title="Equity (₹)", height=430)
+    fig_eq.update_layout(title=f"Equity Curve — {_period_label(pkey, model_label)}", yaxis_title="Equity (₹)", height=430)
     st.plotly_chart(fig_eq, width="stretch")
 
-    # Drawdown chart
     dd = eq_df["equity"] / eq_df["equity"].cummax() - 1.0
     fig_dd = go.Figure()
     fig_dd.add_trace(go.Scatter(x=dd.index, y=dd * 100.0, fill="tozeroy", name="Drawdown %", line=dict(color="#dc2626")))
@@ -183,19 +259,21 @@ def render_performance_page() -> None:
     with col_a:
         st.subheader("Benchmark Comparison")
         bench_rows = [
-            {"Strategy": "5-Factor (0% cash)", "CAGR": f"{s['cagr']:.2%}", "Sharpe": f"{s['sharpe']:.2f}", "Max DD": f"{s['max_drawdown']:.2%}", "Exposure": f"{s['exposure']:.1%}"},
-            {"Strategy": "5-Factor (6% cash)", "CAGR": f"{s['cagr_with_cash']:.2%}", "Sharpe": f"{s['sharpe_with_cash']:.2f}", "Max DD": f"{s['max_drawdown_with_cash']:.2%}", "Exposure": f"{s['exposure']:.1%}"},
+            {"Strategy": "System (0% cash)", "CAGR": f"{s['cagr']:.2%}", "Sharpe (6%)": f"{s['sharpe']:.2f}", "Max DD": f"{s['max_drawdown']:.2%}", "Exposure": f"{s['exposure']:.1%} days / {s.get('avg_capital_invested_pct', 0.0):.1%} cap"},
+            {"Strategy": "System (6% cash)", "CAGR": f"{s['cagr_with_cash']:.2%}", "Sharpe (6%)": f"{s['sharpe_with_cash']:.2f}", "Max DD": f"{s['max_drawdown_with_cash']:.2%}", "Exposure": f"{s['exposure']:.1%} days / {s.get('avg_capital_invested_pct', 0.0):.1%} cap"},
         ]
-        for k in ("buy_and_hold", "buy_and_hold_scaled", "sma200"):
+        for k in ("buy_and_hold", "buy_and_hold_scaled", "buy_and_hold_scaled_days", "sma200"):
             if k in b:
                 bk = b[k]
-                bench_rows.append({"Strategy": bk["name"], "CAGR": f"{bk['cagr']:.2%}", "Sharpe": f"{bk['sharpe']:.2f}", "Max DD": f"{bk['max_drawdown']:.2%}", "Exposure": f"{bk['exposure']:.1%}"})
+                bench_rows.append({"Strategy": bk["name"], "CAGR": f"{bk['cagr']:.2%}", "Sharpe (6%)": f"{bk['sharpe']:.2f}", "Max DD": f"{bk['max_drawdown']:.2%}", "Exposure": f"{bk['exposure']:.1%}"})
         st.dataframe(pd.DataFrame(bench_rows), width="stretch", hide_index=True)
 
         if "random_entry" in b:
             re = b["random_entry"]
             st.caption(
-                f"1,000 Full-Rule Random-Entry Runs (exp {re.get('mean_random_exposure', s['exposure']):.1%}): "
+                f"1,000 Full-Rule Random-Entry Runs (exp {re.get('mean_random_exposure', s['exposure']):.1%}, "
+                f"avg trades {re.get('mean_random_trades', 0.0):.1f} vs sys {s['trade_count']}, "
+                f"perm stop rate {re.get('permanent_stop_rate', 0.0):.1%}): "
                 f"CAGR median {re['median_cagr']:.2%} [{re['p05_cagr']:.2%}, {re['p95_cagr']:.2%}] (sys {re['system_cagr_percentile']:.1f}%ile); "
                 f"Max DD median {re.get('median_max_drawdown', 0.0):.2%} [{re.get('p05_max_drawdown', 0.0):.2%}, {re.get('p95_max_drawdown', 0.0):.2%}] (sys {re.get('system_max_drawdown_percentile', 50.0):.1f}%ile); "
                 f"Sharpe(0%) median {re.get('median_sharpe_rf0', 0.0):.2f} [{re.get('p05_sharpe_rf0', 0.0):.2f}, {re.get('p95_sharpe_rf0', 0.0):.2f}] (sys {re.get('system_sharpe_rf0_percentile', 50.0):.1f}%ile); "
@@ -204,7 +282,7 @@ def render_performance_page() -> None:
         if boot:
             st.caption(
                 f"Block-Bootstrap 90% CI: CAGR [{boot['cagr_p05']:.2%}, {boot['cagr_p95']:.2%}], "
-                f"Sharpe [{boot['sharpe_p05']:.2f}, {boot['sharpe_p95']:.2f}]."
+                f"Sharpe(6%) [{boot['sharpe_p05']:.2f}, {boot['sharpe_p95']:.2f}]."
             )
 
     with col_b:
@@ -214,7 +292,6 @@ def render_performance_page() -> None:
         ann_disp["max_drawdown"] = ann_disp["max_drawdown"].map(lambda v: f"{v:.2%}")
         st.dataframe(ann_disp, width="stretch", hide_index=True)
 
-    # Monthly heatmap
     if not monthly_df.empty:
         piv = monthly_df.pivot(index="year", columns="month", values="return_pct") * 100.0
         fig_hm = px.imshow(
@@ -229,17 +306,17 @@ def render_performance_page() -> None:
         st.plotly_chart(fig_hm, width="stretch")
 
 
-def render_trades_page() -> None:
-    st.header("Trade Log")
+def render_trades_page(model_label: str, model_sub: str) -> None:
+    st.header(f"Trade Log — {model_label}")
     period_map = {
-        "Holdout (2024–2026)": "holdout",
-        "Validation (2022–2023)": "validation",
-        "Training (2012–2021)": "train",
-        "Full History (2012–2026)": "full",
+        "2024–2026 (Holdout for v1 / Seen Data for v2)": "holdout",
+        "2022–2023 (Validation)": "validation",
+        "2012–2021 (Training)": "train",
+        "2012–2026 (Full History)": "full",
     }
     label = st.selectbox("Period", list(period_map.keys()), index=0, key="trades_period")
     pkey = period_map[label]
-    trades = load_csv_output(f"{pkey}/trades.csv")
+    trades = load_csv_output(f"{pkey}/trades.csv", model_sub=model_sub)
 
     if trades.empty:
         st.warning("No trades recorded in this period.")
@@ -268,11 +345,16 @@ def render_trades_page() -> None:
     )
 
 
-def render_factors_page() -> None:
-    st.header("Factor Diagnostics & Ablation")
-    ft_summary = load_csv_output("factor_tests/summary.csv")
-    ft_corr = load_csv_output("factor_tests/correlation.csv").set_index("Unnamed: 0")
+def render_factors_page(model_label: str, model_sub: str) -> None:
+    st.header(f"Factor Diagnostics & Ablation — {model_label}")
+    ft_summary = load_csv_output("factor_tests/summary.csv", model_sub=model_sub)
+    ft_corr = load_csv_output("factor_tests/correlation.csv", model_sub=model_sub).set_index("Unnamed: 0")
     ft_corr.index.name = "factor"
+
+    sel_path = _resolve_path("factor_tests/fear_variant_selection.csv", model_sub)
+    if sel_path.exists():
+        st.subheader("Pre-Registered Fear Factor Selection (2012–2021 Composite Only)")
+        st.dataframe(pd.read_csv(sel_path), width="stretch", hide_index=True)
 
     st.subheader("Training Factor Tests (2012–2021, 5-Day Forward Return from t+1 Open)")
     st.dataframe(ft_summary, width="stretch", hide_index=True)
@@ -291,7 +373,7 @@ def render_factors_page() -> None:
 
     with c2:
         ab_period = st.selectbox("Ablation Period", ["holdout", "validation", "train"], index=0)
-        ab_df = load_csv_output(f"{ab_period}/ablation.csv")
+        ab_df = load_csv_output(f"{ab_period}/ablation.csv", model_sub=model_sub)
         fig_ab = px.bar(
             ab_df[ab_df["dropped_factor"].notna()],
             x="dropped_factor",
@@ -311,34 +393,34 @@ def render_factors_page() -> None:
     st.dataframe(ab_df, width="stretch", hide_index=True)
 
 
-def render_risk_page() -> None:
-    st.header("Risk Limits & Cost Stress Tests")
+def render_risk_page(model_label: str, model_sub: str) -> None:
+    st.header(f"Risk Limits & Cost Stress Tests — {model_label}")
     period_map = {
-        "Holdout (2024–2026)": "holdout",
-        "Validation (2022–2023)": "validation",
-        "Training (2012–2021)": "train",
-        "Full History (2012–2026)": "full",
+        "2024–2026 (Holdout for v1 / Seen Data for v2)": "holdout",
+        "2022–2023 (Validation)": "validation",
+        "2012–2021 (Training)": "train",
+        "2012–2026 (Full History)": "full",
     }
     label = st.selectbox("Period", list(period_map.keys()), index=0, key="risk_period")
     pkey = period_map[label]
 
-    payload = load_json_output(f"{pkey}/summary.json")
+    payload = load_json_output(f"{pkey}/summary.json", model_sub=model_sub)
     r = payload["risk"]
-    stress_df = load_csv_output(f"{pkey}/stress_tests.csv")
+    stress_df = load_csv_output(f"{pkey}/stress_tests.csv", model_sub=model_sub)
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Drawdown Pauses (≥8%)", f"{r['pause_count']}")
-    c2.metric("Permanent Stop (≥10% loss)", "TRIGGERED" if r["permanent_stop_triggered"] else "No")
+    c2.metric("Permanent Stop (≥10% vs start cap)", "TRIGGERED" if r["permanent_stop_triggered"] else "No")
     c3.metric("Worst Trade (%)", f"{r['worst_trade_pct']:.2%}")
     c4.metric("Worst Trade (₹)", f"₹{r['worst_trade_inr']:,.0f}")
 
+    cap_note = "30% max position cap (15% half-size)" if ("v2" in model_label or "JUNIORBEES" in model_label) else "no 30% cap (up to 100% equity)"
     st.markdown(
-        "**Hard Risk Rules Enforced in Code:** "
-        "1% max planned equity risk per trade (`2 × ATR14` stop, gap-down fills at open); "
+        f"**Hard Risk Rules Enforced in Code ({model_label}):** "
+        f"1% max planned equity risk per trade (`2 × ATR14` stop, gap-down fills at open), {cap_note}; "
         "8% peak-to-trough drawdown triggers exit + 20-trading-day pause + half-size trading until new peak; "
-        "10% loss from ₹10,00,000 starting capital stops trading permanently; "
-        "+1.5% monthly return stops new entries for the rest of the month; "
-        "20-trading-day time exit."
+        "10% loss from ₹10,00,000 starting capital (not from peak) stops trading permanently; "
+        "+1.5% monthly return stops new entries for the rest of the month; 20-trading-day time exit."
     )
 
     if r["pause_events"]:
@@ -351,10 +433,13 @@ def render_risk_page() -> None:
 
 def main() -> None:
     st.set_page_config(
-        page_title="5-Factor Trading Decision System",
+        page_title="5-Factor Trading Decision System (v1 & v2)",
         layout="wide",
     )
-    st.title("5-Factor Trading Decision System — NIFTYBEES")
+    st.title("5-Factor Trading Decision System — v1 (Headline) & v2")
+
+    model_label = st.sidebar.selectbox("Model Version", list(MODEL_ROOTS.keys()), index=0)
+    model_sub = MODEL_ROOTS[model_label]
 
     pages = {
         "Today": render_today_page,
@@ -366,7 +451,7 @@ def main() -> None:
     choice = st.sidebar.radio("Navigation", list(pages.keys()))
 
     try:
-        pages[choice]()
+        pages[choice](model_label, model_sub)
     except MissingOutputsError as exc:
         st.error(str(exc))
 

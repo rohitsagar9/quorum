@@ -1,24 +1,22 @@
-"""Phase 7 smoke tests verifying saved outputs consistency and dashboard error handling."""
+"""Phase 7 smoke tests verifying v1, v2, and appendix outputs consistency and dashboard error handling."""
 
-from pathlib import Path
-
-import pandas as pd
 import pytest
 
 import app
 
 
-def test_outputs_exist_and_match_summary():
+@pytest.mark.parametrize("model_sub", ["", "v2", "appendix_juniorbees"])
+def test_outputs_exist_and_match_summary(model_sub):
     for period in ("train", "validation", "holdout", "full"):
-        summary = app.load_json_output(f"{period}/summary.json")
-        trades = app.load_csv_output(f"{period}/trades.csv")
-        eq = app.load_csv_output(f"{period}/equity_curve.csv")
+        summary = app.load_json_output(f"{period}/summary.json", model_sub=model_sub)
+        trades = app.load_csv_output(f"{period}/trades.csv", model_sub=model_sub)
+        eq = app.load_csv_output(f"{period}/equity_curve.csv", model_sub=model_sub)
         assert summary["summary"]["trade_count"] == len(trades)
         assert summary["summary"]["final_equity"] == pytest.approx(
             float(eq["equity"].iloc[-1]), rel=1e-9
         )
 
-    latest = app.load_json_output("latest_decision.json")
+    latest = app.load_json_output("latest_decision.json", model_sub=model_sub)
     assert latest["action"] in {"BUY", "SELL", "HOLD", "STAY OUT"}
     assert "reason" in latest and len(latest["reason"]) > 0
 

@@ -1,4 +1,4 @@
-"""Streamlit + Plotly dashboard showing v1 (headline) and v2 (2024-2026 seen data) side by side."""
+"""Streamlit + Plotly dashboard with Original v1 as headline, Corrected v1 beside it, and v2/JUNIORBEES under Experiments."""
 
 from __future__ import annotations
 
@@ -19,13 +19,16 @@ FACTOR_LABELS = {
     "f4_global": "F4: Global Cue",
     "f5_tug_of_war": "F5: Tug-of-War",
 }
-MODEL_ROOTS = {
-    "v1 (Frozen Headline)": "",
-    "v2 (2024-2026: Seen Data, Not OOS)": "v2",
+HEADLINE_MODELS = {
+    "v1 (Original — Headline)": "",
     "v1 (Post-Hoc Data Correction)": "posthoc_v1",
+}
+EXPERIMENT_MODELS = {
+    "v2 (2024-2026: Seen Data, Not OOS)": "v2",
     "v2 (Post-Hoc Data Correction)": "posthoc_v2",
     "Appendix: JUNIORBEES.NS (Frozen v2, Untuned)": "appendix_juniorbees",
 }
+MODEL_ROOTS = {**HEADLINE_MODELS, **EXPERIMENT_MODELS}
 
 
 class MissingOutputsError(FileNotFoundError):
@@ -146,53 +149,110 @@ def render_today_page(model_label: str, model_sub: str) -> None:
     fig_bars.update_layout(height=320, coloraxis_showscale=False)
     st.plotly_chart(fig_bars, width="stretch")
 
+    if model_sub in ("", "posthoc_v1") and _resolve_path("holdout/summary.json", "posthoc_v1").exists():
+        st.subheader("Headline Side-by-Side: Original v1 vs. Corrected v1 (Post-Hoc Data Correction)")
+        st.caption(
+            "Original v1 is the official frozen headline result. Corrected v1 reruns the exact same rules after patching 166 flat/zero-volume Yahoo bars from split-adjusted NSE Bhavcopy."
+        )
+        rows = []
+        for pkey, plabel in [
+            ("holdout", "Holdout (2024–2026)"),
+            ("validation", "Validation (2022–2023)"),
+            ("train", "Training (2012–2021)"),
+            ("full", "Continuous (2012–2026)"),
+        ]:
+            if not (_resolve_path(f"{pkey}/summary.json", "").exists() and _resolve_path(f"{pkey}/summary.json", "posthoc_v1").exists()):
+                continue
+            s_orig = load_json_output(f"{pkey}/summary.json", "")["summary"]
+            s_corr = load_json_output(f"{pkey}/summary.json", "posthoc_v1")["summary"]
+            rows.append(
+                {
+                    "Period": plabel,
+                    "Orig v1 Equity": f"₹{s_orig['final_equity']:,.0f}",
+                    "Orig v1 CAGR": f"{s_orig['cagr']:.2%}",
+                    "Orig v1 Max DD": f"{s_orig['max_drawdown']:.2%}",
+                    "Corrected v1 Equity": f"₹{s_corr['final_equity']:,.0f}",
+                    "Corrected v1 CAGR": f"{s_corr['cagr']:.2%}",
+                    "Corrected v1 Max DD": f"{s_corr['max_drawdown']:.2%}",
+                    "Trades (Orig → Corr)": f"{s_orig['trade_count']} → {s_corr['trade_count']}",
+                }
+            )
+        if rows:
+            st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
-def render_comparison_block(pkey: str) -> None:
-    """Render side-by-side v1 (headline) vs v2 (seen data on 2024-2026) comparison."""
-    v1_exists = _resolve_path(f"{pkey}/summary.json", "").exists()
-    v2_exists = _resolve_path(f"{pkey}/summary.json", "v2").exists()
-    if not (v1_exists and v2_exists):
+
+def _comparison_summary_row(name: str, s: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "Model": name,
+        "Final Equity (0% cash)": f"₹{s['final_equity']:,.0f}",
+        "CAGR (0% cash)": f"{s['cagr']:.2%}",
+        "CAGR (6% cash)": f"{s['cagr_with_cash']:.2%}",
+        "Sharpe (rf=0%)": f"{s.get('sharpe_rf0', 0.0):.2f}",
+        "Sharpe (rf=6%)": f"{s['sharpe']:.2f}",
+        "Max DD": f"{s['max_drawdown']:.2%}",
+        "Days in Market": f"{s['exposure']:.1%}",
+        "Avg Capital Invested": f"{s.get('avg_capital_invested_pct', 0.0):.1%}",
+        "Trades (Win%)": f"{s['trade_count']} ({s['win_rate']:.1%})",
+        "Pauses": s["pause_count"],
+    }
+
+
+def render_comparison_block(pkey: str, model_sub: str = "") -> None:
+    """Render Headline side-by-side (Original v1 vs Corrected v1) or Experiment comparison."""
+    if not _resolve_path(f"{pkey}/summary.json", "").exists():
         return
 
-    s1 = load_json_output(f"{pkey}/summary.json", "")["summary"]
-    s2 = load_json_output(f"{pkey}/summary.json", "v2")["summary"]
-    eq1 = load_csv_output(f"{pkey}/equity_curve.csv", parse_dates=["date"], model_sub="").set_index("date")
-    eq2 = load_csv_output(f"{pkey}/equity_curve.csv", parse_dates=["date"], model_sub="v2").set_index("date")
+    s_v1 = load_json_output(f"{pkey}/summary.json", "")["summary"]
+    eq_v1 = load_csv_output(f"{pkey}/equity_curve.csv", parse_dates=["date"], model_sub="").set_index("date")
 
-    st.subheader("Side-by-Side Comparison: v1 (Headline) vs. v2")
-    if pkey == "holdout":
+    if model_sub in ("", "posthoc_v1"):
+        if not _resolve_path(f"{pkey}/summary.json", "posthoc_v1").exists():
+            return
+        s_corr = load_json_output(f"{pkey}/summary.json", "posthoc_v1")["summary"]
+        eq_corr = load_csv_output(f"{pkey}/equity_curve.csv", parse_dates=["date"], model_sub="posthoc_v1").set_index("date")
+
+        st.subheader("Side-by-Side Comparison: Original v1 (Headline) vs. Corrected v1")
+        st.caption(
+            "Original v1 is the official frozen headline result; Corrected v1 applies the post-hoc NSE Bhavcopy patch to 166 flat/zero-volume Yahoo bars."
+        )
+        comp_rows = [
+            _comparison_summary_row("v1 (Original — Headline)", s_v1),
+            _comparison_summary_row("v1 (Post-Hoc Data Correction)", s_corr),
+        ]
+        st.dataframe(pd.DataFrame(comp_rows), width="stretch", hide_index=True)
+
+        fig_cmp = go.Figure()
+        fig_cmp.add_trace(go.Scatter(x=eq_v1.index, y=eq_v1["equity"], name="v1 (Original — Headline)", line=dict(width=2.5, color="#2563eb")))
+        fig_cmp.add_trace(go.Scatter(x=eq_corr.index, y=eq_corr["equity"], name="v1 (Post-Hoc Data Correction)", line=dict(width=2.2, dash="dash", color="#0ea5e9")))
+        fig_cmp.add_trace(go.Scatter(x=eq_v1.index, y=eq_v1["bh_equity"], name="Buy & Hold (100%)", line=dict(width=1.5, dash="dot", color="#64748b")))
+        fig_cmp.update_layout(title="Equity Curve: Original v1 vs. Corrected v1", yaxis_title="Equity (₹)", height=360)
+        st.plotly_chart(fig_cmp, width="stretch")
+        return
+
+    if not _resolve_path(f"{pkey}/summary.json", model_sub).exists():
+        return
+    exp_label = next((k for k, v in EXPERIMENT_MODELS.items() if v == model_sub), model_sub)
+    s_exp = load_json_output(f"{pkey}/summary.json", model_sub)["summary"]
+    eq_exp = load_csv_output(f"{pkey}/equity_curve.csv", parse_dates=["date"], model_sub=model_sub).set_index("date")
+
+    st.subheader(f"Experiment Comparison: Original v1 (Headline) vs. {exp_label}")
+    if pkey == "holdout" and "v2" in model_sub:
         st.warning(
-            "**Important:** `v1` is the official unbiased holdout result (`2024–2026`). "
+            "**Important:** `v1 (Original — Headline)` is the official unbiased holdout result (`2024–2026`). "
             "`v2` on `2024–2026` is **seen data, not out-of-sample**, because `2024–2026` was observed before `v2` was proposed."
         )
 
-    comp_rows = []
-    for name, s in [
-        ("v1 (Frozen Headline)", s1),
-        ("v2 (2024-2026: Seen Data, Not OOS)" if pkey == "holdout" else "v2 (Flipped F3 + 30% Cap)", s2),
-    ]:
-        comp_rows.append(
-            {
-                "Model": name,
-                "Final Equity (0% cash)": f"₹{s['final_equity']:,.0f}",
-                "CAGR (0% cash)": f"{s['cagr']:.2%}",
-                "CAGR (6% cash)": f"{s['cagr_with_cash']:.2%}",
-                "Sharpe (rf=0%)": f"{s.get('sharpe_rf0', 0.0):.2f}",
-                "Sharpe (rf=6%)": f"{s['sharpe']:.2f}",
-                "Max DD": f"{s['max_drawdown']:.2%}",
-                "Days in Market": f"{s['exposure']:.1%}",
-                "Avg Capital Invested": f"{s.get('avg_capital_invested_pct', 0.0):.1%}",
-                "Trades (Win%)": f"{s['trade_count']} ({s['win_rate']:.1%})",
-                "Pauses": s["pause_count"],
-            }
-        )
+    comp_rows = [
+        _comparison_summary_row("v1 (Original — Headline)", s_v1),
+        _comparison_summary_row(exp_label, s_exp),
+    ]
     st.dataframe(pd.DataFrame(comp_rows), width="stretch", hide_index=True)
 
     fig_cmp = go.Figure()
-    fig_cmp.add_trace(go.Scatter(x=eq1.index, y=eq1["equity"], name="v1 (Frozen Headline)", line=dict(width=2.4, color="#2563eb")))
-    fig_cmp.add_trace(go.Scatter(x=eq2.index, y=eq2["equity"], name="v2 (Seen Data on 2024-2026)" if pkey == "holdout" else "v2", line=dict(width=2.4, color="#16a34a")))
-    fig_cmp.add_trace(go.Scatter(x=eq1.index, y=eq1["bh_equity"], name="Buy & Hold (100%)", line=dict(width=1.5, dash="dot", color="#64748b")))
-    fig_cmp.update_layout(title="Equity Curve: v1 vs. v2 Side by Side", yaxis_title="Equity (₹)", height=360)
+    fig_cmp.add_trace(go.Scatter(x=eq_v1.index, y=eq_v1["equity"], name="v1 (Original — Headline)", line=dict(width=2.4, color="#2563eb")))
+    fig_cmp.add_trace(go.Scatter(x=eq_exp.index, y=eq_exp["equity"], name=exp_label, line=dict(width=2.4, color="#16a34a")))
+    fig_cmp.add_trace(go.Scatter(x=eq_v1.index, y=eq_v1["bh_equity"], name="Buy & Hold (100%)", line=dict(width=1.5, dash="dot", color="#64748b")))
+    fig_cmp.update_layout(title=f"Equity Curve: Original v1 vs. {exp_label}", yaxis_title="Equity (₹)", height=360)
     st.plotly_chart(fig_cmp, width="stretch")
 
 
@@ -207,7 +267,7 @@ def render_performance_page(model_label: str, model_sub: str) -> None:
     label = st.selectbox("Select Period", list(period_map.keys()), index=0)
     pkey = period_map[label]
 
-    render_comparison_block(pkey)
+    render_comparison_block(pkey, model_sub)
 
     if pkey == "holdout" and "v2" in model_label:
         st.warning("Showing **v2** on `2024–2026`: **seen data, not out-of-sample**. `v1` stays the headline result.")
@@ -435,12 +495,23 @@ def render_risk_page(model_label: str, model_sub: str) -> None:
 
 def main() -> None:
     st.set_page_config(
-        page_title="5-Factor Trading Decision System (v1 & v2)",
+        page_title="5-Factor Trading Decision System — v1 (Headline)",
         layout="wide",
     )
-    st.title("5-Factor Trading Decision System — v1 (Headline) & v2")
+    st.title("5-Factor Trading Decision System — v1 (Headline)")
+    st.caption(
+        "Opens on Original v1 as the headline with Corrected v1 alongside it; v2 and JUNIORBEES.NS are under Experiments."
+    )
 
-    model_label = st.sidebar.selectbox("Model Version", list(MODEL_ROOTS.keys()), index=0)
+    section = st.sidebar.radio("Section", ["Headline: v1", "Experiments"], index=0)
+    if section == "Headline: v1":
+        model_label = st.sidebar.selectbox(
+            "Headline View", list(HEADLINE_MODELS.keys()), index=0
+        )
+    else:
+        model_label = st.sidebar.selectbox(
+            "Experiments", list(EXPERIMENT_MODELS.keys()), index=0
+        )
     model_sub = MODEL_ROOTS[model_label]
 
     pages = {

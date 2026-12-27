@@ -25,3 +25,12 @@ def test_missing_output_raises_clear_error(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "OUTPUTS_DIR", tmp_path)
     with pytest.raises(app.MissingOutputsError, match="python run.py"):
         app.load_json_output("latest_decision.json")
+
+
+def test_dashboard_headline_and_experiments_layout():
+    assert list(app.HEADLINE_MODELS.keys())[0] == "v1 (Original — Headline)"
+    assert "" in app.HEADLINE_MODELS.values()
+    assert "posthoc_v1" in app.HEADLINE_MODELS.values()
+    assert set(["v2", "posthoc_v2", "appendix_juniorbees"]).issubset(
+        set(app.EXPERIMENT_MODELS.values())
+    )

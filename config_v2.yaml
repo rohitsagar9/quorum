@@ -6,7 +6,8 @@ data:
     - "https://nsearchives.nseindia.com/content/historical/EQUITIES/{year}/{month}/cm{ddmmmyyyy}bhav.csv.zip"
     - "https://archives.nseindia.com/content/historical/EQUITIES/{year}/{month}/cm{ddmmmyyyy}bhav.csv.zip"
   price_start_date: "2011-01-01"
-  end_date: null
+  # yfinance treats end as exclusive, so 2026-12-25 yields last bar 2026-12-24
+  end_date: "2026-12-25"
   cache_dir: "data"
 
 periods:

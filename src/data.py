@@ -303,26 +303,33 @@ def build_dataset(
         nb_df.to_csv(nb_path)
     else:
         nb_df = pd.read_csv(nb_path, parse_dates=["date"]).set_index("date")
+        if end:
+            nb_df = nb_df[nb_df.index < pd.Timestamp(end)]
 
     if force_refresh or not vix_path.exists():
         vix_df = download_yfinance_series(data_cfg["vix_ticker"], start, end)
         vix_df.to_csv(vix_path)
     else:
         vix_df = pd.read_csv(vix_path, parse_dates=["date"]).set_index("date")
+        if end:
+            vix_df = vix_df[vix_df.index < pd.Timestamp(end)]
 
     if force_refresh or not sp_path.exists():
         sp_df = download_yfinance_series(data_cfg["global_ticker"], start, end)
         sp_df.to_csv(sp_path)
     else:
         sp_df = pd.read_csv(sp_path, parse_dates=["date"]).set_index("date")
+        if end:
+            sp_df = sp_df[sp_df.index < pd.Timestamp(end)]
 
     merged = nb_df[["open", "high", "low", "close", "volume"]].copy()
 
     # Causal forward-fill for rare India VIX gaps (e.g., Muhurat/Budget Saturdays)
     merged["vix_close"] = vix_df["close"].reindex(merged.index).ffill()
 
-    # S&P 500 daily return on US calendar; exact date match (US closes ~02:30 IST before NSE t+1 open)
-    # Using 0.0 when US was closed on an NSE trading date (no new US session cue).
+    # S&P 500 daily return on US calendar; exact date match (same-date US session closes ~01:30-02:30 IST
+    # overnight before NSE t+1 open). Limitation: US sessions on Indian market holidays are skipped by reindex,
+    # and NSE sessions when US markets were closed receive 0.0 (no new US session cue).
     sp_ret = sp_df["close"].pct_change()
     merged["sp500_close"] = sp_df["close"].reindex(merged.index).ffill()
     merged["sp500_ret"] = sp_ret.reindex(merged.index).fillna(0.0)

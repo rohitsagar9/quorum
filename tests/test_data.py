@@ -46,7 +46,8 @@ def test_cached_dataset_integrity():
     assert df.index.is_monotonic_increasing
     assert (df["close"].pct_change().abs().dropna() <= 0.15).all()
 
-    # Verify Dec 2019 10:1 split bars are patched to ~130, not ~13
+    # Verify date range ends at 2026-12-24 and Dec 2019 10:1 split bars are patched to ~130, not ~13
+    assert df.index.max() == pd.Timestamp("2026-12-24")
     assert 120.0 < df.loc["2019-12-19", "close"] < 140.0
     assert 120.0 < df.loc["2019-12-20", "close"] < 140.0
 

@@ -1,7 +1,7 @@
 # 5-Factor Trading Decision System — v1 (Headline) & v2 Report
 
 ## 1. Design Overview & Five Hypotheses
-**Product & Timing:** `NIFTYBEES.NS` (Nifty 50 ETF on NSE), daily bars (`2011-01-03` to `2026-12-24`), long-only (`BUY`, `SELL`, `HOLD`, `STAY OUT`), starting capital `₹10,00,000`, no leverage. Signals are computed strictly after day $t$ closes using only data available before day $t+1$ open, and all orders fill at day $t+1$ open.
+**Product & Timing:** `NIFTYBEES.NS` (Nifty 50 ETF on NSE), daily bars (`2011-01-03` to `2026-12-24`; `end_date: "2026-12-25"` because `yfinance` `end` is exclusive), long-only (`BUY`, `SELL`, `HOLD`, `STAY OUT`), starting capital `₹10,00,000`, no leverage. India ETF and VIX inputs close on day $t$ (`15:30 IST`), while Factor 4 uses the **same-date $t$ S&P 500 session** (`~01:30–02:30 IST` close); therefore the composite signal and order decision are made **overnight after the US close and strictly before the next NSE day $t+1$ open**, where all orders fill.
 
 - **`v1` (Official Headline Result):** Frozen at tag `frozen` (`04e883a`). `git diff 04e883a 660ed46` confirms zero changes to `src/`, `config.yaml`, `run.py`, or core strategy/risk tests after freezing.
 - **`v2` (Pre-Registered Revision on Branch `v2`, `V2_PLAN.md`):** Tagged `v2-frozen` (`99406b9`) after `2022–2023`. Because `2024–2026` had already been observed in `v1`, every `v2` figure on `2024–2026` is explicitly labelled **"seen data, not out-of-sample"**. `v1` remains the official headline result.
@@ -11,7 +11,7 @@
 | **F1: Trend** | $\text{clip}((\text{close} - \text{SMA}_{100}) / (5 \times \text{ATR}_{14}))$ | Trends persist; ATR scaling adapts to volatility regimes. |
 | **F2: Pullback** | $\text{clip}((50 - \text{RSI}_5) / 30)$; clamped to $0$ if positive and $\text{close} < \text{SMA}_{100}$ | Short-term dips recover in uptrends; avoid catching falling knives in downtrends. |
 | **F3: Fear Regime** | `v1`: $1 - 2 \times \text{percentile}_{252}(\text{India VIX})$; `v2`: sign flipped ($2 \times \text{pct}_{252} - 1$) | `v1`: lower VIX = lower risk; `v2`: high VIX spikes mean-revert (data-driven change selected on `2012–2021` only). |
-| **F4: Global Cue** | $\text{clip}(z_{252}(\text{S\&P 500 daily return}) / 2)$ | US closes before India opens next day and drives overnight risk appetite. |
+| **F4: Global Cue** | $\text{clip}(z_{252}(\text{S\&P 500 daily return}) / 2)$ | Same-date $t$ US session closes overnight (`~01:30–02:30 IST`) before NSE day $t+1$ opens and drives overnight risk appetite. |
 | **F5: Tug-of-War (Own / Plan Fallback)** | $\text{clip}(z_{252}(\sum_{10}\text{intraday} - \sum_{10}\text{overnight}) / 2)$ | Intraday vs. overnight return clientele divergence (Lou, Polk & Skouras, 2019). Fallback from our own build plan (`PLAN (3).md`), used after Phase 1 bulk NSE participant-OI downloads hit Akamai `403` rate-limits. |
 
 **Pre-Registered `v2` Changes (Exactly Two, [V2_PLAN.md](V2_PLAN.md)):**
@@ -65,6 +65,7 @@
 
 ## 4. Limits, Excluded Items & AI Log
 - **Primary Empirical Limit:** Filling market orders at `t+1 open` on NSE ETFs (`+0.50%` mean `open/close - 1` on `NIFTYBEES`, `+0.69%` on `JUNIORBEES`) creates severe adverse slippage and false `2×ATR14` gap stops—including for random entries (`-2.39%` median CAGR in Holdout).
+- **US Calendar / Indian Holiday Limitation:** Because S&P 500 daily returns are calculated on the US trading calendar and reindexed onto the NSE trading calendar, **US sessions that occur on Indian market holidays are skipped** (their return is not carried forward to the next NSE open), while NSE sessions on US holidays receive a `0.0%` cue.
 - **Excluded:** ARIMAX, ML factor weights, shorting/options/intraday data, news sentiment, and income tax. Full incident and fix log in [AI_LOG.md](AI_LOG.md).
 
 ---

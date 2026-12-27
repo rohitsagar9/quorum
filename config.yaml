@@ -1,0 +1,70 @@
+data:
+  etf_ticker: "NIFTYBEES.NS"
+  vix_ticker: "^INDIAVIX"
+  global_ticker: "^GSPC"
+  nse_oi_base_url: "https://archives.nseindia.com/content/nsccl/fao_participant_oi_{ddmmyyyy}.csv"
+  nse_bhavcopy_url: "https://archives.nseindia.com/content/historical/EQUITIES/{year}/{month}/cm{ddmmmyyyy}bhav.csv.zip"
+  price_start_date: "2011-01-01"
+  oi_start_date: "2012-01-02"
+  end_date: null
+  cache_dir: "data"
+  raw_oi_dir: "data/raw_oi"
+  max_download_workers: 8
+
+periods:
+  train_start: "2012-01-01"
+  train_end: "2021-12-31"
+  val_start: "2022-01-01"
+  val_end: "2023-12-31"
+  holdout_start: "2024-01-01"
+
+factors:
+  f1_sma_window: 100
+  f1_atr_window: 14
+  f1_atr_scale: 5.0
+  f2_rsi_window: 5
+  f2_rsi_center: 50.0
+  f2_rsi_scale: 30.0
+  f3_vix_window: 252
+  f4_zscore_window: 252
+  f4_zscore_scale: 2.0
+  f5_change_window: 5
+  f5_zscore_window: 252
+  f5_zscore_scale: 2.0
+  f5_mode: "participant_oi"
+
+engine:
+  entry_percentile: 70
+  exit_percentile: 50
+  min_train_trades: 60
+  entry_threshold: null
+  exit_threshold: null
+
+risk:
+  initial_capital: 1000000.0
+  atr_window: 14
+  stop_atr_mult: 2.0
+  risk_per_trade_pct: 0.01
+  drawdown_pause_pct: 0.08
+  drawdown_pause_days: 20
+  overall_max_loss_pct: 0.10
+  monthly_target_pct: 0.015
+  max_hold_days: 20
+
+costs:
+  stt_sell_pct: 0.00001
+  stamp_duty_buy_pct: 0.00015
+  exchange_charge_pct: 0.000031
+  sebi_fee_pct: 0.000001
+  gst_pct: 0.18
+  dp_charge_sell_inr: 16.0
+  slippage_pct: 0.0005
+
+evaluation:
+  risk_free_rate: 0.06
+  cash_return_rate: 0.06
+  random_benchmark_runs: 1000
+  bootstrap_runs: 1000
+  bootstrap_block_size: 20
+  seed: 42
+  outputs_dir: "outputs"

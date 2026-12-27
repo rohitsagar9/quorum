@@ -1,0 +1,7 @@
+# AI Log
+
+Tracking what AI was used for, what went wrong or had data/logic quirks, how it was caught, and what changed or was rejected.
+
+| Phase / Task | What AI Produced | What Was Wrong / Edge Case Found | How It Was Caught | What Changed or Was Rejected |
+|---|---|---|---|---|
+| Phase 0: Data probe | Probed `NIFTYBEES.NS`, `^INDIAVIX`, `^GSPC` via `yfinance` and NSE participant-wise OI CSVs (`archives.nseindia.com`). | 1) Yahoo Finance (`NIFTYBEES.NS`) shows `13.02` and `13.034` on `2019-12-19` and `2019-12-20` (double-divided by 10 around the 10:1 split on 2019-12-19, producing spurious >89% daily drops/jumps). 2) Recent NSE participant OI CSV headers (`2020`, `2024`, `2026`) contain trailing tabs and spaces (e.g., `"Future Stock Short\t"`, `"Total Long Contracts      "`). 3) `nseindia.com` homepage returns HTTP 403, while `archives.nseindia.com` serves the CSVs directly with HTTP 200. | Running the Phase 0 probe script (`>15%` daily move check + inspecting raw NSE CSV header lines from 2012 through 2026). | Cross-verified `2019-12-18..23` against official NSE Equity Bhavcopy (`cm19DEC2019bhav.csv.zip`, `cm20DEC2019bhav.csv.zip`): NSE confirms actual prices were ~129.2–130.3. Will patch only those 2 corrupted bars using official NSE Bhavcopy values in `src/data.py`. Will strip whitespace/tabs from NSE OI headers and select primary **F5 (Smart vs crowd)** since NSE participant OI history is available from `2012-01-02` to `2026-12-24`. |

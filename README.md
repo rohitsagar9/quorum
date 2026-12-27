@@ -43,7 +43,7 @@ AI_LOG.md            Honest log of real bugs/quirks encountered, how they were c
 2. **F2 Pullback:** `clip((50 - RSI5) / 30)` (positive scores zeroed when `close < SMA100`)
 3. **F3 Fear Regime:** `1 - 2 * percentile_252(India VIX)`
 4. **F4 Global Cue:** `clip(zscore_252(S&P 500 daily return) / 2)`
-5. **F5 Tug-of-War:** `clip(zscore_252(sum_10(intraday) - sum_10(overnight)) / 2)` (Lou, Polk & Skouras variant; selected in Phase 1 after NSE bulk participant-OI downloads hit Akamai `403` rate-limits)
+5. **F5 Tug-of-War:** `clip(zscore_252(sum_10(intraday) - sum_10(overnight)) / 2)` (Lou, Polk & Skouras variant; fallback specified in our build plan, selected in Phase 1 after NSE bulk participant-OI downloads hit Akamai `403` rate-limits)
 
 ## Live-Call Configuration Guide
 

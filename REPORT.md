@@ -57,5 +57,5 @@ Each factor maps to `[-1, +1]`; `composite` is their equal-weight mean.
 
 **AI Log Highlights (full table in [AI_LOG.md](AI_LOG.md)):**
 1. **Yahoo Dec 2019 Split Glitch & Over-Patching Bug:** Yahoo Finance double-divided `NIFTYBEES.NS` by 10 on `2019-12-19/20` (`~13.0` vs `~130.2`). Our first patcher accidentally overwrote split-adjusted `2019-12-18` with unadjusted NSE Bhavcopy (`1292.54`); caught by `validate_dataset()` and fixed to patch only bars matching neighboring prices closer than Yahoo.
-2. **NSE OI Archive Rate-Limits:** Phase 0 probe succeeded on 7 dates, but Phase 1 bulk download of 3,691 files hit Akamai `403` blocks; switched to the brief's designated **F5 Tug-of-War** fallback for fresh-clone reliability.
+2. **NSE OI Archive Rate-Limits:** Phase 0 probe succeeded on 7 dates, but Phase 1 bulk download of 3,691 files hit Akamai `403` blocks; switched to the **F5 Tug-of-War** fallback specified in our own build plan (the competition brief left factor choice open) for fresh-clone reliability.
 3. **Drawdown Pause Re-Trigger Bug:** `test_drawdown_pause_and_half_size` caught a bug where resuming at half-size immediately triggered a second 20-day pause while still >8% below peak; fixed via `dd_reference_peak` reset on pause expiry.

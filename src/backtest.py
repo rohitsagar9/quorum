@@ -8,8 +8,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from src.engine import compute_composite, decide_action
-from src.factors import FACTOR_COLUMNS
+from src.engine import decide_action
+from src.factors import FACTOR_COLUMNS, get_active_factor_columns
 from src.risk import (
     RiskManager,
     calculate_position_size,
@@ -46,7 +46,8 @@ def run_backtest(
     """
     risk_cfg = cfg["risk"]
     costs_cfg = cfg["costs"]
-    active_cols = factor_cols if factor_cols is not None else FACTOR_COLUMNS
+    default_cols = get_active_factor_columns(cfg)
+    active_cols = factor_cols if factor_cols is not None else default_cols
 
     # Slice calendar window
     mask = pd.Series(True, index=market_df.index)
@@ -260,53 +261,20 @@ def run_backtest(
             rule_str = "TIME_EXIT"
             reason_str = pending_reason
         else:
-            # Evaluate 5-factor decision engine
+            # Evaluate active-factor decision engine
             block_reason = rm.entry_block_reason() if use_risk_limits else None
-            # For ablation (fewer than 5 columns), evaluate composite directly without NaN on dropped col
-            if factor_cols is not None and len(active_cols) < len(FACTOR_COLUMNS):
-                active_scores = {
-                    c: (float(frow[c]) if pd.notna(frow[c]) else float("nan"))
-                    for c in active_cols
-                }
-                if np.isnan(comp_val):
-                    action_str = "HOLD" if shares > 0 else "STAY OUT"
-                    rule_str = "WARMUP"
-                    reason_str = "Warm-up period."
-                elif shares > 0:
-                    if comp_val <= exit_threshold:
-                        action_str = "SELL"
-                        rule_str = "COMPOSITE_EXIT"
-                        reason_str = f"Composite {comp_val:+.3f} <= exit {exit_threshold:+.3f}."
-                    else:
-                        action_str = "HOLD"
-                        rule_str = "HOLD_POSITION"
-                        reason_str = f"Composite {comp_val:+.3f} > exit {exit_threshold:+.3f}."
-                else:
-                    if comp_val >= entry_threshold:
-                        if block_reason is not None:
-                            action_str = "STAY OUT"
-                            rule_str = block_reason
-                            reason_str = f"Blocked by {block_reason}."
-                        else:
-                            action_str = "BUY"
-                            rule_str = "COMPOSITE_ENTRY"
-                            reason_str = f"Composite {comp_val:+.3f} >= entry {entry_threshold:+.3f}."
-                    else:
-                        action_str = "STAY OUT"
-                        rule_str = "BELOW_ENTRY"
-                        reason_str = f"Composite {comp_val:+.3f} < entry {entry_threshold:+.3f}."
-            else:
-                dec = decide_action(
-                    scores=scores_full,
-                    composite=comp_val,
-                    is_long=(shares > 0),
-                    entry_threshold=entry_threshold,
-                    exit_threshold=exit_threshold,
-                    entry_block_reason=block_reason,
-                )
-                action_str = dec.action
-                rule_str = dec.rule
-                reason_str = dec.reason
+            dec = decide_action(
+                scores=scores_full,
+                composite=comp_val,
+                is_long=(shares > 0),
+                entry_threshold=entry_threshold,
+                exit_threshold=exit_threshold,
+                entry_block_reason=block_reason,
+                active_cols=active_cols,
+            )
+            action_str = dec.action
+            rule_str = dec.rule
+            reason_str = dec.reason
 
             if action_str == "BUY" and i + 1 < len(dates):
                 pending_action = "BUY"
@@ -356,6 +324,8 @@ def run_backtest(
                 "close": close_p,
                 "cash": cash,
                 "shares": shares,
+                "position_value": shares * close_p,
+                "invested_pct": (shares * close_p) / equity if equity > 0 else 0.0,
                 "equity": equity,
                 "daily_return": equity / prev_close_equity - 1.0 if i > 0 else 0.0,
                 "in_market": shares > 0,

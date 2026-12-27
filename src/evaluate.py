@@ -9,7 +9,8 @@ import pandas as pd
 from scipy.stats import spearmanr
 
 from src.backtest import BacktestResult, run_backtest
-from src.factors import FACTOR_COLUMNS, compute_atr
+from src.engine import compute_composite
+from src.factors import FACTOR_COLUMNS, compute_all_factors, compute_atr, get_active_factor_columns
 from src.metrics import (
     compute_cagr,
     compute_max_drawdown,
@@ -277,6 +278,7 @@ def run_random_entry_benchmark(
             "mean_random_exposure": 0.0,
             "mean_random_hold_days": 0.0,
             "mean_random_trades": 0.0,
+            "permanent_stop_rate": 0.0,
             "mean_cagr": 0.0,
             "median_cagr": 0.0,
             "p05_cagr": 0.0,
@@ -317,7 +319,7 @@ def run_random_entry_benchmark(
 
     def _simulate_once(
         rng: np.random.Generator, p_enter: float
-    ) -> tuple[np.ndarray, float, int, float]:
+    ) -> tuple[np.ndarray, float, int, float, bool]:
         cash = init_cap
         shares = 0
         stop_price = 0.0
@@ -401,7 +403,13 @@ def run_random_entry_benchmark(
             eq_arr[i] = eq
             prev_eq = eq
 
-        return eq_arr, in_mkt / float(n_days), n_tr, (float(np.mean(holds)) if holds else 0.0)
+        return (
+            eq_arr,
+            in_mkt / float(n_days),
+            n_tr,
+            (float(np.mean(holds)) if holds else 0.0),
+            bool(rm.permanently_stopped),
+        )
 
     # Calibrate entry probability via 80 pilot runs so random exposure matches system exposure
     p_guess = min(0.5, max(0.01, target_exp / max(1e-6, (1.0 - target_exp) * mean_hold)))
@@ -422,10 +430,11 @@ def run_random_entry_benchmark(
     sharpes_rf6 = np.empty(n_runs, dtype=float)
     exps = np.empty(n_runs, dtype=float)
     tr_cnts = np.empty(n_runs, dtype=float)
+    perm_stops = np.empty(n_runs, dtype=bool)
     h_means: list[float] = []
 
     for r in range(n_runs):
-        eq_arr, exp, n_tr, hm = _simulate_once(rng, p_enter)
+        eq_arr, exp, n_tr, hm, pstop = _simulate_once(rng, p_enter)
         eq_ser = pd.Series(eq_arr, index=mdf.index)
         rets = eq_ser.pct_change().iloc[1:]
         cagrs[r] = compute_cagr(eq_ser)
@@ -434,6 +443,7 @@ def run_random_entry_benchmark(
         sharpes_rf6[r] = compute_sharpe(rets, risk_free_rate=rf)
         exps[r] = exp
         tr_cnts[r] = n_tr
+        perm_stops[r] = pstop
         if hm > 0:
             h_means.append(hm)
 
@@ -443,6 +453,7 @@ def run_random_entry_benchmark(
         "mean_random_exposure": float(np.mean(exps)),
         "mean_random_hold_days": float(np.mean(h_means)) if h_means else 0.0,
         "mean_random_trades": float(np.mean(tr_cnts)),
+        "permanent_stop_rate": float(np.mean(perm_stops)),
         "mean_cagr": float(np.mean(cagrs)),
         "median_cagr": float(np.median(cagrs)),
         "p05_cagr": float(np.percentile(cagrs, 5)),
@@ -481,6 +492,7 @@ def run_ablation(
     end_date: str | None = None,
 ) -> pd.DataFrame:
     """Leave-one-factor-out ablation using frozen entry/exit thresholds."""
+    active_cols = get_active_factor_columns(cfg)
     base = run_backtest(
         market_df,
         factors_df,
@@ -489,12 +501,13 @@ def run_ablation(
         exit_threshold=exit_threshold,
         start_date=start_date,
         end_date=end_date,
+        factor_cols=active_cols,
     )
     base_sum = summarize_performance(base.equity_curve, base.trades, base.risk_summary, cfg)
 
     rows = [
         {
-            "variant": "All 5 Factors (Baseline)",
+            "variant": f"All {len(active_cols)} Factors (Baseline)",
             "dropped_factor": "None",
             "cagr": base_sum["cagr"],
             "sharpe": base_sum["sharpe"],
@@ -506,8 +519,8 @@ def run_ablation(
             "delta_cagr": 0.0,
         }
     ]
-    for col in FACTOR_COLUMNS:
-        keep_cols = [c for c in FACTOR_COLUMNS if c != col]
+    for col in active_cols:
+        keep_cols = [c for c in active_cols if c != col]
         res = run_backtest(
             market_df,
             factors_df,
@@ -618,3 +631,71 @@ def block_bootstrap_ci(
         "sharpe_p50": float(np.percentile(sharpes, 50)),
         "sharpe_p95": float(np.percentile(sharpes, 95)),
     }
+
+
+def select_fear_variant_on_train(
+    market_df: pd.DataFrame,
+    cfg: dict[str, Any],
+    train_start: str,
+    train_end: str,
+) -> tuple[str, pd.DataFrame]:
+    """Compare v1, removed, and flipped Fear variants on 2012-2021 ONLY.
+
+    Ranks by resulting COMPOSITE score against non-overlapping 5-day forward returns
+    from t+1 open: primary = count of training years with rho > 0, secondary = full-train rho.
+    Tie-breaker: keep 'v1'.
+    """
+    fwd_5d = (market_df["close"].shift(-5) / market_df["open"].shift(-1) - 1.0).rename("fwd_5d")
+    rows = []
+    for variant in ("v1", "removed", "flipped"):
+        vcfg = {
+            **cfg,
+            "factors": {**cfg["factors"], "f3_mode": variant},
+        }
+        fdf = compute_all_factors(market_df, vcfg)
+        active = get_active_factor_columns(vcfg)
+        comp = compute_composite(fdf, active_cols=active)
+
+        mask = (comp.index >= pd.Timestamp(train_start)) & (comp.index <= pd.Timestamp(train_end))
+        sub = pd.concat([comp.loc[mask], fwd_5d.loc[mask]], axis=1).dropna()
+        nonov = sub.iloc[::5]
+        rho_nonov, p_nonov = spearmanr(nonov["composite"], nonov["fwd_5d"])
+
+        pos_years = 0
+        total_years = 0
+        yearly_rhos: dict[int, float] = {}
+        for yr, grp in nonov.groupby(nonov.index.year):
+            if len(grp) < 10 or grp["composite"].nunique() < 3:
+                continue
+            r_yr, _ = spearmanr(grp["composite"], grp["fwd_5d"])
+            if np.isnan(r_yr):
+                continue
+            total_years += 1
+            yearly_rhos[int(yr)] = float(r_yr)
+            if r_yr > 0:
+                pos_years += 1
+
+        rows.append(
+            {
+                "variant": variant,
+                "active_factors": len(active),
+                "positive_years_nonoverlap": pos_years,
+                "total_years": total_years,
+                "spearman_nonoverlap_5d": float(rho_nonov),
+                "p_value_nonoverlap": float(p_nonov),
+                "n_nonoverlap": int(len(nonov)),
+                "yearly_rhos": yearly_rhos,
+            }
+        )
+
+    res_df = pd.DataFrame(rows)
+    # Sort by primary (positive_years_nonoverlap desc), secondary (spearman_nonoverlap_5d desc),
+    # tie-breaker: v1 preferred (priority 0 for v1, 1 for others)
+    res_df["_tie_pref"] = res_df["variant"].map(lambda v: 0 if v == "v1" else 1)
+    res_df["_rho_round"] = res_df["spearman_nonoverlap_5d"].round(6)
+    res_df = res_df.sort_values(
+        by=["positive_years_nonoverlap", "_rho_round", "_tie_pref"],
+        ascending=[False, False, True],
+    ).drop(columns=["_tie_pref", "_rho_round"]).reset_index(drop=True)
+    winner = str(res_df.iloc[0]["variant"])
+    return winner, res_df

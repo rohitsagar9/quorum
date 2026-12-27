@@ -161,7 +161,10 @@ def validate_dataset(df: pd.DataFrame) -> None:
 
 
 def build_dataset(
-    config_path: str | Path = "config.yaml", force_refresh: bool = False
+    config_path: str | Path = "config.yaml",
+    force_refresh: bool = False,
+    etf_ticker: str | None = None,
+    cache_prefix: str | None = None,
 ) -> pd.DataFrame:
     """Download, cache, align, and validate the complete daily dataset."""
     cfg = load_config(config_path)
@@ -169,21 +172,27 @@ def build_dataset(
     cache_dir = Path(data_cfg["cache_dir"])
     cache_dir.mkdir(parents=True, exist_ok=True)
 
-    nb_path = cache_dir / "niftybees.csv"
+    ticker = etf_ticker or data_cfg["etf_ticker"]
+    if cache_prefix:
+        nb_path = cache_dir / f"{cache_prefix}.csv"
+        merged_path = cache_dir / f"market_dataset_{cache_prefix}.csv"
+    else:
+        nb_path = cache_dir / "niftybees.csv"
+        merged_path = cache_dir / "market_dataset.csv"
     vix_path = cache_dir / "indiavix.csv"
     sp_path = cache_dir / "sp500.csv"
-    merged_path = cache_dir / "market_dataset.csv"
 
     start = data_cfg["price_start_date"]
     end = data_cfg.get("end_date")
 
     if force_refresh or not nb_path.exists():
-        nb_df = download_yfinance_series(data_cfg["etf_ticker"], start, end)
-        nb_df, patched = patch_niftybees_split_anomalies(
-            nb_df, data_cfg["nse_bhavcopy_urls"]
-        )
-        if patched:
-            print(f"Patched NIFTYBEES split anomaly dates from NSE Bhavcopy: {patched}")
+        nb_df = download_yfinance_series(ticker, start, end)
+        if ticker == "NIFTYBEES.NS":
+            nb_df, patched = patch_niftybees_split_anomalies(
+                nb_df, data_cfg["nse_bhavcopy_urls"]
+            )
+            if patched:
+                print(f"Patched NIFTYBEES split anomaly dates from NSE Bhavcopy: {patched}")
         nb_df.to_csv(nb_path)
     else:
         nb_df = pd.read_csv(nb_path, parse_dates=["date"]).set_index("date")

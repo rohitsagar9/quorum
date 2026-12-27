@@ -1,4 +1,4 @@
-"""Main pipeline runner for 5-Factor Trading Decision System."""
+"""Main pipeline runner for 5-Factor Trading Decision System (v1 frozen & v2)."""
 
 from __future__ import annotations
 
@@ -21,8 +21,9 @@ from src.evaluate import (
     run_random_entry_benchmark,
     run_scaled_buy_and_hold,
     run_sma200_benchmark,
+    select_fear_variant_on_train,
 )
-from src.factors import compute_all_factors
+from src.factors import compute_all_factors, get_active_factor_columns
 from src.metrics import (
     compute_equity_with_cash_yield,
     compute_periodic_returns,
@@ -53,14 +54,23 @@ def _save_period_outputs(
 
     bh = run_buy_and_hold(market_df, cfg, start_date, end_date)
     sma200 = run_sma200_benchmark(market_df, cfg, start_date, end_date)
-    bh_scaled = run_scaled_buy_and_hold(
+    rf = float(cfg["evaluation"]["risk_free_rate"])
+    bh_scaled_capital = run_scaled_buy_and_hold(
+        bh["equity"],
+        target_exposure=summary["avg_capital_invested_pct"],
+        risk_free_rate=rf,
+    )
+    bh_scaled_capital["name"] = f"Buy & Hold ({summary['avg_capital_invested_pct']:.1%} avg capital)"
+    bh_scaled_days = run_scaled_buy_and_hold(
         bh["equity"],
         target_exposure=summary["exposure"],
-        risk_free_rate=float(cfg["evaluation"]["risk_free_rate"]),
+        risk_free_rate=rf,
     )
+    bh_scaled_days["name"] = f"Buy & Hold ({summary['exposure']:.1%} days in market)"
 
     eq_df["bh_equity"] = bh["equity"].reindex(eq_df.index)
-    eq_df["bh_scaled_equity"] = bh_scaled["equity"].reindex(eq_df.index)
+    eq_df["bh_scaled_equity"] = bh_scaled_capital["equity"].reindex(eq_df.index)
+    eq_df["bh_scaled_days_equity"] = bh_scaled_days["equity"].reindex(eq_df.index)
     eq_df["sma200_equity"] = sma200["equity"].reindex(eq_df.index)
     eq_df.to_csv(pdir / "equity_curve.csv")
 
@@ -94,15 +104,10 @@ def _save_period_outputs(
     stress_df.to_csv(pdir / "stress_tests.csv", index=False)
 
     benchmarks = {
-        "buy_and_hold": {
-            k: v for k, v in bh.items() if k != "equity"
-        },
-        "buy_and_hold_scaled": {
-            k: v for k, v in bh_scaled.items() if k != "equity"
-        },
-        "sma200": {
-            k: v for k, v in sma200.items() if k != "equity"
-        },
+        "buy_and_hold": {k: v for k, v in bh.items() if k != "equity"},
+        "buy_and_hold_scaled": {k: v for k, v in bh_scaled_capital.items() if k != "equity"},
+        "buy_and_hold_scaled_days": {k: v for k, v in bh_scaled_days.items() if k != "equity"},
+        "sma200": {k: v for k, v in sma200.items() if k != "equity"},
     }
     if run_random:
         benchmarks["random_entry"] = run_random_entry_benchmark(
@@ -127,32 +132,32 @@ def _save_period_outputs(
     return payload
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="5-Factor Trading Decision System")
-    parser.add_argument(
-        "--phase",
-        choices=["train_val", "full"],
-        default="full",
-        help="'train_val' runs only through validation (never touches holdout); 'full' runs frozen config through holdout.",
-    )
-    parser.add_argument(
-        "--refresh-data",
-        action="store_true",
-        help="Force re-download of market data.",
-    )
-    args = parser.parse_args()
-
-    cfg = load_config("config.yaml")
+def run_pipeline(
+    config_path: str | Path = "config.yaml",
+    phase: str = "full",
+    refresh_data: bool = False,
+    out_dir_override: str | Path | None = None,
+    etf_ticker: str | None = None,
+    cache_prefix: str | None = None,
+    label: str = "SYSTEM",
+) -> None:
+    cfg = load_config(config_path)
     pcfg = cfg["periods"]
     ecfg = cfg["engine"]
-    out_dir = Path(cfg["evaluation"]["outputs_dir"])
+    out_dir = Path(out_dir_override or cfg["evaluation"]["outputs_dir"])
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    market_df = build_dataset("config.yaml", force_refresh=args.refresh_data)
+    market_df = build_dataset(
+        config_path,
+        force_refresh=refresh_data,
+        etf_ticker=etf_ticker,
+        cache_prefix=cache_prefix,
+    )
     factors_df = compute_all_factors(market_df, cfg)
-    composite_all = compute_composite(factors_df)
+    active_cols = get_active_factor_columns(cfg)
+    composite_all = compute_composite(factors_df, active_cols=active_cols)
 
-    # Phase 5: Training-only factor diagnostics (never uses val/holdout)
+    # Save training-only factor diagnostics
     ftests = run_factor_tests(
         market_df,
         factors_df,
@@ -166,12 +171,14 @@ def main() -> None:
     ftests["buckets"].to_csv(ft_dir / "buckets.csv", index=False)
     ftests["correlation"].to_csv(ft_dir / "correlation.csv")
 
-    print("\n=== FACTOR TESTS (TRAINING: 2012-2021) ===")
-    print(ftests["summary"].to_string(index=False))
-    print("\n=== FACTOR CORRELATION MATRIX (TRAINING) ===")
-    print(ftests["correlation"].round(3).to_string())
+    if cfg.get("factors", {}).get("f3_mode", "v1") != "v1" and cache_prefix is None:
+        _, sel_df = select_fear_variant_on_train(
+            market_df, cfg, pcfg["train_start"], pcfg["train_end"]
+        )
+        sel_df.drop(columns=["yearly_rhos"]).to_csv(
+            ft_dir / "fear_variant_selection.csv", index=False
+        )
 
-    # Calibrate thresholds from training composite distribution only
     train_mask = (composite_all.index >= pd.Timestamp(pcfg["train_start"])) & (
         composite_all.index <= pd.Timestamp(pcfg["train_end"])
     )
@@ -180,22 +187,15 @@ def main() -> None:
     if ecfg.get("entry_threshold") is not None and ecfg.get("exit_threshold") is not None:
         entry_thr = float(ecfg["entry_threshold"])
         exit_thr = float(ecfg["exit_threshold"])
-        print(f"\nUsing frozen thresholds from config.yaml: entry={entry_thr:.6f}, exit={exit_thr:.6f}")
     else:
-        if args.phase == "full":
+        if phase == "full":
             raise RuntimeError(
-                "Refusing to run 'full' (including holdout) before entry_threshold and exit_threshold "
-                "are frozen in config.yaml. Run with '--phase train_val' first."
+                "Refusing to run 'full' before entry_threshold and exit_threshold are frozen."
             )
-        entry_pct = float(ecfg["entry_percentile"])
-        exit_pct = float(ecfg["exit_percentile"])
-        entry_thr, exit_thr = calibrate_thresholds(train_comp, entry_pct, exit_pct)
-        print(
-            f"\nCalibrated thresholds from train composite (p{int(entry_pct)}/p{int(exit_pct)}): "
-            f"entry={entry_thr:.6f}, exit={exit_thr:.6f}"
+        entry_thr, exit_thr = calibrate_thresholds(
+            train_comp, float(ecfg["entry_percentile"]), float(ecfg["exit_percentile"])
         )
 
-    # Run Train backtest
     train_res = run_backtest(
         market_df,
         factors_df,
@@ -205,30 +205,6 @@ def main() -> None:
         start_date=pcfg["train_start"],
         end_date=pcfg["train_end"],
     )
-
-    # Rule: if training gives fewer than 60 round trips and thresholds aren't already frozen, lower entry to 60th pct
-    if (
-        ecfg.get("entry_threshold") is None
-        and len(train_res.trades) < int(ecfg["min_train_trades"])
-        and float(ecfg["entry_percentile"]) > 60.0
-    ):
-        print(
-            f"Training trades = {len(train_res.trades)} < {ecfg['min_train_trades']}; "
-            "lowering entry percentile to 60th percentile per protocol."
-        )
-        entry_thr, exit_thr = calibrate_thresholds(
-            train_comp, 60.0, float(ecfg["exit_percentile"])
-        )
-        train_res = run_backtest(
-            market_df,
-            factors_df,
-            cfg,
-            entry_threshold=entry_thr,
-            exit_threshold=exit_thr,
-            start_date=pcfg["train_start"],
-            end_date=pcfg["train_end"],
-        )
-
     train_payload = _save_period_outputs(
         "train",
         train_res,
@@ -241,10 +217,9 @@ def main() -> None:
         run_bootstrap=False,
         run_random=True,
     )
-    print("\n=== TRAIN SUMMARY ===")
+    print(f"\n=== [{label}] TRAIN SUMMARY ===")
     print(json.dumps(train_payload["summary"], indent=2))
 
-    # Run Validation backtest
     val_res = run_backtest(
         market_df,
         factors_df,
@@ -266,14 +241,13 @@ def main() -> None:
         run_bootstrap=True,
         run_random=True,
     )
-    print("\n=== VALIDATION SUMMARY ===")
+    print(f"\n=== [{label}] VALIDATION SUMMARY ===")
     print(json.dumps(val_payload["summary"], indent=2))
 
-    if args.phase == "train_val":
-        print("\n[--phase train_val] Holdout NOT executed. Inspect results, freeze thresholds in config.yaml, tag 'frozen', then run 'python run.py'.")
+    if phase == "train_val":
+        print(f"\n[{label} --phase train_val] 2024-2026 NOT executed.")
         return
 
-    # Phase 6+: Holdout (2024 onward) — run only once frozen
     holdout_res = run_backtest(
         market_df,
         factors_df,
@@ -295,10 +269,9 @@ def main() -> None:
         run_bootstrap=True,
         run_random=True,
     )
-    print("\n=== HOLDOUT SUMMARY (2024 ONWARD) ===")
+    print(f"\n=== [{label}] 2024-2026 SUMMARY ===")
     print(json.dumps(holdout_payload["summary"], indent=2))
 
-    # Full continuous run (2012 -> latest) for Today view and overall equity curve
     full_res = run_backtest(
         market_df,
         factors_df,
@@ -321,13 +294,48 @@ def main() -> None:
         run_random=False,
     )
 
-    # Save latest decision snapshot for Streamlit Today page
     latest_dec = full_res.decisions.iloc[-1].to_dict()
     latest_dec["entry_threshold"] = entry_thr
     latest_dec["exit_threshold"] = exit_thr
     with open(out_dir / "latest_decision.json", "w", encoding="utf-8") as f:
         json.dump(latest_dec, f, indent=2)
-    print(f"\nLatest decision ({latest_dec['date']}): {latest_dec['action']} | {latest_dec['reason']}")
+    print(f"\n[{label}] Latest ({latest_dec['date']}): {latest_dec['action']} | {latest_dec['reason']}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="5-Factor Trading Decision System")
+    parser.add_argument("--config", default="config.yaml", help="Path to YAML config.")
+    parser.add_argument("--out-dir", default=None, help="Override outputs directory.")
+    parser.add_argument(
+        "--phase",
+        choices=["train_val", "full", "all"],
+        default="all",
+        help="'train_val' runs through 2023; 'full' runs one config through 2026; 'all' runs v1, v2, and JUNIORBEES appendix.",
+    )
+    parser.add_argument("--refresh-data", action="store_true", help="Force re-download.")
+    args = parser.parse_args()
+
+    if args.phase == "all":
+        run_pipeline("config.yaml", phase="full", refresh_data=args.refresh_data, out_dir_override="outputs", label="v1 (Frozen Headline)")
+        if Path("config_v2.yaml").exists():
+            run_pipeline("config_v2.yaml", phase="full", refresh_data=False, out_dir_override="outputs/v2", label="v2 (2024-2026 SEEN DATA)")
+            run_pipeline(
+                "config_v2.yaml",
+                phase="full",
+                refresh_data=False,
+                out_dir_override="outputs/appendix_juniorbees",
+                etf_ticker="JUNIORBEES.NS",
+                cache_prefix="juniorbees",
+                label="Appendix: JUNIORBEES.NS (Frozen v2, No Tuning)",
+            )
+    else:
+        run_pipeline(
+            args.config,
+            phase=args.phase,
+            refresh_data=args.refresh_data,
+            out_dir_override=args.out_dir,
+            label=Path(args.config).stem,
+        )
 
 
 if __name__ == "__main__":

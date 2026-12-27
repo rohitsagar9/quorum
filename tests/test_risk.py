@@ -6,6 +6,7 @@ import pytest
 from src.backtest import run_backtest
 from src.data import load_config
 from src.factors import FACTOR_COLUMNS
+from src.risk import calculate_position_size
 
 
 def _make_inputs(opens, highs, lows, closes, composites, atr=2.0):
@@ -148,3 +149,30 @@ def test_time_exit_after_20_trading_days():
     tr = res.trades.iloc[0]
     assert tr["exit_rule"] == "TIME_EXIT"
     assert tr["hold_days"] == 20
+
+
+def test_position_cap_30_percent_full_and_half_size():
+    cfg = load_config("config.yaml")
+    cfg["risk"]["max_position_pct"] = 0.30
+    # Low ATR=0.5 -> stop_dist=1.0 -> 1% risk = 10,000 shares (20L notional), must cap at 30% of 10L = 3L (1500 shares)
+    qty_full, _ = calculate_position_size(
+        equity=1_000_000.0,
+        cash=1_000_000.0,
+        entry_price=200.0,
+        atr14=0.5,
+        risk_cfg=cfg["risk"],
+        costs_cfg=cfg["costs"],
+        half_size=False,
+    )
+    assert qty_full == 1500
+
+    qty_half, _ = calculate_position_size(
+        equity=1_000_000.0,
+        cash=1_000_000.0,
+        entry_price=200.0,
+        atr14=0.5,
+        risk_cfg=cfg["risk"],
+        costs_cfg=cfg["costs"],
+        half_size=True,
+    )
+    assert qty_half == 750

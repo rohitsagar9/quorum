@@ -75,6 +75,16 @@ def summarize_performance(
     eq = equity_curve["equity"]
     rets = equity_curve["daily_return"].iloc[1:] if len(equity_curve) > 1 else equity_curve["daily_return"]
     exposure = float(equity_curve["in_market"].mean()) if not equity_curve.empty else 0.0
+    if "invested_pct" in equity_curve.columns and not equity_curve.empty:
+        avg_capital_invested_pct = float(equity_curve["invested_pct"].mean())
+    elif not equity_curve.empty:
+        avg_capital_invested_pct = float(
+            ((equity_curve["shares"] * equity_curve["close"]) / eq.replace(0.0, np.nan))
+            .fillna(0.0)
+            .mean()
+        )
+    else:
+        avg_capital_invested_pct = 0.0
     cagr = compute_cagr(eq)
     total_ret = float(eq.iloc[-1] / eq.iloc[0] - 1.0) if len(eq) > 0 else 0.0
     max_dd = compute_max_drawdown(eq)
@@ -126,7 +136,11 @@ def summarize_performance(
         "sharpe_rf0": sharpe_rf0,
         "risk_free_rate": rf,
         "exposure": exposure,
+        "avg_capital_invested_pct": avg_capital_invested_pct,
         "cagr_per_exposure": float(cagr / exposure) if exposure > 1e-6 else 0.0,
+        "cagr_per_capital_invested": (
+            float(cagr / avg_capital_invested_pct) if avg_capital_invested_pct > 1e-6 else 0.0
+        ),
         "cash_rate": cash_rate,
         "final_equity_with_cash": float(eq_cash.iloc[-1]) if not eq_cash.empty else 0.0,
         "cagr_with_cash": cagr_cash,

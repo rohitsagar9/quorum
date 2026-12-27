@@ -108,8 +108,9 @@ def calculate_position_size(
     if half_size:
         risk_budget *= 0.5
 
+    max_pos_pct = float(risk_cfg.get("max_position_pct", 1.0))
     qty_by_risk = risk_budget / stop_dist
-    qty_by_equity = (equity * (0.5 if half_size else 1.0)) / entry_price
+    qty_by_equity = (equity * max_pos_pct * (0.5 if half_size else 1.0)) / entry_price
     fee_rate = max_buy_fee_rate(costs_cfg)
     qty_by_cash = cash / (entry_price * (1.0 + fee_rate))
 

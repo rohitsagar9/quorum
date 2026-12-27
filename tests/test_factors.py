@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 
 from src.data import load_cached_dataset, load_config
-from src.factors import FACTOR_COLUMNS, compute_all_factors, factor_pullback
+from src.factors import FACTOR_COLUMNS, compute_all_factors, factor_pullback, get_active_factor_columns
 
 
 def _synthetic_ohlcv(n: int = 400, seed: int = 7) -> pd.DataFrame:
@@ -88,3 +88,17 @@ def test_real_dataset_factors_bounds_and_truncation():
         atol=1e-12,
         rtol=1e-12,
     )
+
+
+def test_fear_modes_flipped_and_removed():
+    cfg = load_config("config.yaml")
+    df = _synthetic_ohlcv(300)
+    fac_v1 = compute_all_factors(df, cfg)
+
+    cfg_flip = {**cfg, "factors": {**cfg["factors"], "f3_mode": "flipped"}}
+    fac_flip = compute_all_factors(df, cfg_flip)
+    pd.testing.assert_series_equal(fac_flip["f3_fear"], -fac_v1["f3_fear"])
+    assert get_active_factor_columns(cfg_flip) == FACTOR_COLUMNS
+
+    cfg_rem = {**cfg, "factors": {**cfg["factors"], "f3_mode": "removed"}}
+    assert get_active_factor_columns(cfg_rem) == [c for c in FACTOR_COLUMNS if c != "f3_fear"]

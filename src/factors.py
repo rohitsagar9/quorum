@@ -84,14 +84,18 @@ def _percentile_last(arr: np.ndarray) -> float:
     return (less + 0.5 * equal_other) / float(n - 1)
 
 
-def factor_fear_regime(df: pd.DataFrame, vix_window: int = 252) -> pd.Series:
-    """F3 Fear regime: 1 - 2 * (252-day trailing percentile of India VIX)."""
+def factor_fear_regime(
+    df: pd.DataFrame, vix_window: int = 252, flip: bool = False
+) -> pd.Series:
+    """F3 Fear regime: 1 - 2 * (252-day trailing percentile of India VIX), optionally flipped."""
     pct = (
         df["vix_close"]
         .rolling(window=vix_window, min_periods=vix_window)
         .apply(_percentile_last, raw=True)
     )
     score = (1.0 - 2.0 * pct).clip(-1.0, 1.0)
+    if flip:
+        score = -score
     return score.rename("f3_fear")
 
 
@@ -138,10 +142,19 @@ FACTOR_COLUMNS = [
 ]
 
 
+def get_active_factor_columns(cfg: dict[str, Any]) -> list[str]:
+    """Return active factor columns based on f3_mode ('v1', 'flipped', or 'removed')."""
+    f3_mode = str(cfg.get("factors", {}).get("f3_mode", "v1")).lower()
+    if f3_mode == "removed":
+        return [c for c in FACTOR_COLUMNS if c != "f3_fear"]
+    return list(FACTOR_COLUMNS)
+
+
 def compute_all_factors(df: pd.DataFrame, cfg: dict[str, Any]) -> pd.DataFrame:
     """Compute all five factor scores and ATR14 from market dataset."""
     fcfg = cfg["factors"]
     rcfg = cfg["risk"]
+    f3_mode = str(fcfg.get("f3_mode", "v1")).lower()
     out = pd.DataFrame(index=df.index)
     out["f1_trend"] = factor_trend(
         df,
@@ -159,6 +172,7 @@ def compute_all_factors(df: pd.DataFrame, cfg: dict[str, Any]) -> pd.DataFrame:
     out["f3_fear"] = factor_fear_regime(
         df,
         vix_window=int(fcfg["f3_vix_window"]),
+        flip=(f3_mode == "flipped"),
     )
     out["f4_global"] = factor_global_cue(
         df,

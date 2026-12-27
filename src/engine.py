@@ -28,9 +28,12 @@ class Decision:
     composite: float
 
 
-def compute_composite(factors_df: pd.DataFrame) -> pd.Series:
-    """Equal-weight mean of all five factor scores; NaN if any factor is NaN."""
-    vals = factors_df[FACTOR_COLUMNS]
+def compute_composite(
+    factors_df: pd.DataFrame, active_cols: list[str] | None = None
+) -> pd.Series:
+    """Equal-weight mean of active factor scores; NaN if any active factor is NaN."""
+    cols = active_cols if active_cols is not None else FACTOR_COLUMNS
+    vals = factors_df[cols]
     valid = vals.notna().all(axis=1)
     comp = vals.mean(axis=1)
     return comp.where(valid, np.nan).rename("composite")
@@ -63,19 +66,22 @@ def decide_action(
     entry_threshold: float,
     exit_threshold: float,
     entry_block_reason: str | None = None,
+    active_cols: list[str] | None = None,
 ) -> Decision:
     """Decide BUY, SELL, HOLD, or STAY OUT with explicit rule and plain-English reason."""
-    if np.isnan(composite) or any(np.isnan(scores[k]) for k in FACTOR_COLUMNS):
+    cols = active_cols if active_cols is not None else FACTOR_COLUMNS
+    active_scores = {k: scores[k] for k in cols}
+    if np.isnan(composite) or any(np.isnan(active_scores[k]) for k in cols):
         return Decision(
             action="HOLD" if is_long else "STAY OUT",
             rule="WARMUP",
-            reason="Warm-up period: insufficient history for all five factors.",
+            reason="Warm-up period: insufficient history for all active factors.",
             composite=float("nan"),
         )
 
     if is_long:
         if composite <= exit_threshold:
-            weak = _format_factor_drivers(scores, top_n=2, ascending=True)
+            weak = _format_factor_drivers(active_scores, top_n=2, ascending=True)
             return Decision(
                 action="SELL",
                 rule="COMPOSITE_EXIT",
@@ -85,7 +91,7 @@ def decide_action(
                 ),
                 composite=float(composite),
             )
-        strong = _format_factor_drivers(scores, top_n=2, ascending=False)
+        strong = _format_factor_drivers(active_scores, top_n=2, ascending=False)
         return Decision(
             action="HOLD",
             rule="HOLD_POSITION",
@@ -98,7 +104,7 @@ def decide_action(
 
     # Flat
     if composite >= entry_threshold:
-        strong = _format_factor_drivers(scores, top_n=2, ascending=False)
+        strong = _format_factor_drivers(active_scores, top_n=2, ascending=False)
         if entry_block_reason is not None:
             return Decision(
                 action="STAY OUT",
@@ -119,7 +125,7 @@ def decide_action(
             composite=float(composite),
         )
 
-    weak = _format_factor_drivers(scores, top_n=2, ascending=True)
+    weak = _format_factor_drivers(active_scores, top_n=2, ascending=True)
     return Decision(
         action="STAY OUT",
         rule="BELOW_ENTRY",

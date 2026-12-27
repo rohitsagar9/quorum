@@ -38,7 +38,7 @@
 | **v2 Continuous (2012–2026, Seen 24–26)** | ₹9,95,198 | -0.03% / +4.07% | +0.00 / -2.07 | -8.73% | 37.1% / 9.3% | 301 (51.8%) | +₹1,19,864 | ₹1,02,431 | +₹17,433 | -12.34% (-₹15,311) | 1 |
 
 - **Continuous Drawdown & Permanent Stop:** On continuous `2012–2026`, `v1` reached **-18.25%** drawdown (triggering a second pause on `2025-10-16` at **-15.19%**). Neither `v1` nor `v2` triggered the 10% permanent stop (`<= ₹9,00,000` from starting capital) on `NIFTYBEES.NS`.
-- **`2022-12-08` Audit:** Official NSE Bhavcopy confirms `NIFTYBEES` opened/low at `₹176.50` vs prior close `₹202.87` and close `₹203.62` (`1,374,081` vol). Official `v1` keeps that `-₹53,459.14` gap-stop; removing it from the ledger would yield `₹9,71,938` (`-1.45%` CAGR, `-4.50%` Max DD). Under `v2`'s 30% cap, `v2` stayed completely out of negative return on `2022–2023` (`-0.55%` CAGR, `-3.50%` Max DD).
+- **`2022-12-08` Audit:** Official NSE Bhavcopy confirms `NIFTYBEES` opened/low at `₹176.50` vs prior close `₹202.87` and close `₹203.62` (`1,374,081` vol). Official `v1` keeps that `-₹53,459.14` gap-stop; removing it from the ledger would yield `₹9,71,938` (`-1.45%` CAGR, `-4.50%` Max DD). Under `v2`'s 30% cap, its validation CAGR was `-0.55%` (`-3.50%` Max DD) versus `v1`'s `-4.26%` (`-10.55%` Max DD).
 
 ### Benchmarks, Full-Rule 1,000 Random-Entry Runs, and Bootstrap (`2024–2026`)
 - **Buy & Hold (100%):** `+6.36%` CAGR, Sharpe(`rf=6%`) `+0.09`, Max DD `-15.23%`. **200-Day SMA Rule (66.5% days):** `+2.88%` CAGR, Sharpe `-0.28`, Max DD `-17.93%`.
@@ -59,12 +59,12 @@
 
 ## 3. Appendix: Untuned Frozen `v2` on `JUNIORBEES.NS`
 - **Data Quality:** `3,937` bars (`2011-01-03`–`2026-12-24`), `0` nulls, `0` moves `>15%`, but wide opening-print bias (`mean(open/close - 1) = +0.69%`, range `-14.6%` to `+19.4%`).
-- **Results (Zero Tuning):** Train (`2012–2021`): `-1.11%` CAGR (`+3.46%` with 6% cash), Max DD `-10.80%`, **triggered 10% permanent stop**; `2022–2023`: `-0.41%` CAGR (`+5.18%` cash), Max DD `-3.72%`; `2024–2026`: `-1.77%` CAGR (`+3.26%` cash), Max DD `-6.79%`, `59` trades (`50.8%` win rate). Confirms the ETF `t+1 open` microstructure drag persists across Nifty Next 50 as well.
+- **Results (Zero Tuning):** Train (`2012–2021`): `-1.11%` CAGR (`+3.46%` with 6% cash), Max DD `-10.80%`, **triggered 10% permanent stop**; `2022–2023`: `-0.41%` CAGR (`+5.18%` cash), Max DD `-3.72%`; `2024–2026`: `-1.77%` CAGR (`+3.26%` cash), Max DD `-6.79%`, `59` trades (`50.8%` win rate).
 
 ---
 
 ## 4. Limits, Excluded Items & AI Log
-- **Primary Empirical Limit:** Filling market orders at `t+1 open` on NSE ETFs (`+0.50%` mean `open/close - 1` on `NIFTYBEES`, `+0.69%` on `JUNIORBEES`) creates severe adverse slippage and false `2×ATR14` gap stops—including for random entries (`-2.39%` median CAGR in Holdout).
+- **Large Opening Prints (Observed Data Feature, Possible Cause of Losses):** Large opening prints (`+0.50%` mean `open/close - 1` and `120` bars opening `>5%` from both prior close and same-day close on `NIFTYBEES`; `+0.69%` mean `open/close - 1` on `JUNIORBEES`) are an observed feature of the ETF price data. Filling market orders and `2×ATR14` gap-down stops at `t+1 open` around these prints is a possible cause of losses—including for random entries (`-2.39%` median CAGR in Holdout)—though causality is not proven.
 - **US Calendar / Indian Holiday Limitation:** Because S&P 500 daily returns are calculated on the US trading calendar and reindexed onto the NSE trading calendar, **US sessions that occur on Indian market holidays are skipped** (their return is not carried forward to the next NSE open), while NSE sessions on US holidays receive a `0.0%` cue.
 - **Excluded:** ARIMAX, ML factor weights, shorting/options/intraday data, news sentiment, and income tax. Full incident and fix log in [AI_LOG.md](AI_LOG.md).
 
